@@ -42,6 +42,8 @@ def create_dataloader(cfg, mode, rank):
             shuffle=train_use_shuffle,
             sampler=sampler,
             num_workers=cfg.train.num_workers,
+            # keep workers across epochs (restarting 24/GPU cost ~10 s per epoch); needs > 0 workers
+            persistent_workers=cfg.train.num_workers > 0,
             pin_memory=True,
             drop_last=True,
         )
@@ -52,6 +54,7 @@ def create_dataloader(cfg, mode, rank):
             shuffle=False,
             sampler=sampler,
             num_workers=cfg.test.num_workers,
+            persistent_workers=cfg.test.num_workers > 0,
             pin_memory=True,
             drop_last=True,
         )

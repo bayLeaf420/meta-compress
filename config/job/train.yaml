@@ -3,7 +3,7 @@ name: 'dmci_intra'
 working_dir: ???
 device: 'cuda'
 random_seed: ~
-num_epoch: 800  # trainer runs epochs 0..num_epoch inclusive -> 801; epoch 800 lands on a checkpoint
+num_epoch: 400  # trainer runs epochs 0..num_epoch inclusive -> 401; epoch 400 lands on a checkpoint
 data:
   root: 'inputs'  # manifest paths are relative to this
   manifest: 'inputs/manifest.jsonl'
@@ -23,16 +23,16 @@ train:
   max_consecutive_skips: 100  # stop after this many non-finite-grad steps in a row
   # adapted from DCVC/train_image.py get_training_strategy: [n_epochs, lr, patch]
   # rows; DCVC uses patch 512 in the last 4 rows, kept at 256 here (PatchDataset).
-  # Stretched for batch 512: epochs x 800/105 (rounded to sum to 800), lr x sqrt(32).
+  # Stretched for batch 512: epochs x 400/105 (rounded to sum to 400), lr x sqrt(32).
   # DCVC original: [45,2e-4] [25,5e-5] [20,1e-5] [5,2e-4] [4,5e-5] [4,1e-5] [2,1e-6] [1,1e-6]
   schedule:
-    - [343, 1.13e-3, 256]
-    - [190, 2.83e-4, 256]
-    - [152, 5.66e-5, 256]
-    - [38, 1.13e-3, 256]
-    - [31, 2.83e-4, 256]
-    - [31, 5.66e-5, 256]
-    - [15, 5.66e-6, 256]
+    - [172, 1.13e-3, 256]
+    - [95, 2.83e-4, 256]
+    - [76, 5.66e-5, 256]
+    - [19, 1.13e-3, 256]
+    - [15, 2.83e-4, 256]
+    - [15, 5.66e-5, 256]
+    - [8, 5.66e-6, 256]
     - [1, 5.66e-6, 256]
   optimizer:
     mode: 'adamw'
@@ -43,6 +43,7 @@ train:
         - 0.999
       weight_decay: 0.01  # torch AdamW default, which DCVC uses
 test:
+  interval: 5  # run the test pass (and best-3 checkpointing) every N epochs; 400 % 5 == 0, so the last epoch is tested
   num_workers: 24
   batch_size: 64
 model:
@@ -61,7 +62,7 @@ log:
     entity: ~
     project: 'metalearn-compress'
   summary_interval: 200 # interval of step; DCVC prints every 200
-  chkpt_interval: 50 # interval of epoch; 0, 50, ..., 800 -> 17 saves (~11 GB)
+  chkpt_interval: 50 # interval of epoch; 0, 50, ..., 400 -> 9 weight saves (~1.5 GB)
   chkpt_dir: 'chkpt'
   keep_best: 3  # weight checkpoints kept for the lowest test losses (<name>_best_epoch<N>.pt)
 load:

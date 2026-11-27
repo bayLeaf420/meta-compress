@@ -112,7 +112,8 @@ def train_loop(rank, cfg):
             if model.epoch % cfg.log.chkpt_interval == 0:
                 model.save_network()
                 model.save_training_state()
-            test_model(cfg, model, test_loader, writer)
+            if model.epoch % cfg.test.interval == 0:
+                test_model(cfg, model, test_loader, writer)
         if is_logging_process():
             logger.info("End of Train")
     except Exception as e:

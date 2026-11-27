@@ -10,7 +10,8 @@ def test_model(cfg, model, test_loader, writer):
     model.net.eval()
     total_test_loss = 0
     test_loop_len = 0
-    with torch.no_grad():
+    # eager: a compiled net would recompile for no_grad/eval at every train<->test switch
+    with torch.no_grad(), torch.compiler.set_stance("force_eager"):
         for model_input, model_target in test_loader:
             output = model.inference(model_input)
             loss_v = model.loss_f(output, model_target.to(cfg.device))
