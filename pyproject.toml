@@ -1,0 +1,70 @@
+[project]
+name = "metalearn-compress"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "hydra-colorlog>=1.2.0",
+    "hydra-core>=1.3.8",
+    "matplotlib>=3.11.2",
+    "numpy>=2.5.5",
+    "omegaconf>=2.3.1",
+    "prefetch-generator>=1.0.3",
+    "pyyaml>=6.0.4",
+    "scikit-learn>=1.9.1",
+    "tensorboard>=2.21.0",
+    "tqdm>=4.70.1",
+    "wandb>=0.31.2",
+]
+
+[tool.uv]
+package = false
+conflicts = [
+    [
+        { extra = "cpu" },
+        { extra = "cu12" },
+    ],
+]
+
+[dependency-groups]
+dev = [
+    "autopep8>=2.3.2",
+    "black>=26.10.1",
+    "flake8>=7.5.0",
+    "isort>=9.0.2",
+    "pre-commit>=4.7.0",
+    "pytest>=9.2.0",
+]
+
+[project.optional-dependencies]
+cpu = [
+    "torch",
+    "torchvision",
+]
+cu12 = [
+    "torch",
+    "torchvision",
+]
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cpu", extra = "cpu" },
+    { index = "pytorch-cu12", extra = "cu12" },
+]
+torchvision = [
+    { index = "pytorch-cpu", extra = "cpu" },
+    { index = "pytorch-cu12", extra = "cu12" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu12"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.pytest.ini_options]
+log_level = "DEBUG"
+addopts = "--report-log=logs/test_logs/results.jsonl"

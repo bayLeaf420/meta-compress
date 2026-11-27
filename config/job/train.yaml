@@ -1,0 +1,68 @@
+# @package _global_
+name: 'dmci_intra'
+working_dir: ???
+device: 'cuda'
+random_seed: ~
+num_epoch: 104  # trainer runs epochs 0..num_epoch inclusive -> 105, as DCVC's -e 105
+data:
+  root: 'inputs'  # manifest paths are relative to this
+  manifest: 'inputs/manifest.jsonl'
+  test_fraction: 0.1  # of images, not patches
+  split_seed: 0  # fixed, independent of random_seed, so the test set never moves
+  train_dir: 'dataset/meta/train'
+  test_dir: 'dataset/meta/test'
+  file_format: '*.file_extension'
+  use_background_generator: true
+  divide_dataset_per_gpu: true
+train:
+  num_workers: 4
+  batch_size: 2  # per GPU; x8 GPUs = DCVC's global --batch_size 16
+  lambdas: [10, 2048]  # endpoints, log-spaced over DMCI's 64 qps by get_training_lambdas
+  clip_norm: 0.1
+  max_consecutive_skips: 100  # stop after this many non-finite-grad steps in a row
+  # adapted from DCVC/train_image.py get_training_strategy: [n_epochs, lr, patch]
+  # rows; DCVC uses patch 512 in the last 4 rows, kept at 256 here (PatchDataset).
+  schedule:
+    - [45, 2.0e-4, 256]
+    - [25, 5.0e-5, 256]
+    - [20, 1.0e-5, 256]
+    - [5, 2.0e-4, 256]
+    - [4, 5.0e-5, 256]
+    - [4, 1.0e-5, 256]
+    - [2, 1.0e-6, 256]
+    - [1, 1.0e-6, 256]
+  optimizer:
+    mode: 'adamw'
+    adamw:
+      lr: 1.0e-4  # DCVC's initial lr; the schedule overrides it each epoch
+      betas:
+        - 0.9
+        - 0.999
+      weight_decay: 0.01  # torch AdamW default, which DCVC uses
+test:
+  num_workers: 4
+  batch_size: 64
+model:
+  ~
+dist:
+  master_addr: 'localhost'
+  master_port: '12355'
+  mode: 'nccl'
+  gpus: -1 # 0 for not using dist, -1 for using all gpus
+  timeout: ~ # seconds for timeout. In nccl mode, set ~ for not using timeout
+log:
+  use_tensorboard: false
+  use_wandb: true
+  wandb_init_conf:
+    name: ${name}
+    entity: ~
+    project: 'metalearn-compress'
+  summary_interval: 200 # interval of step; DCVC prints every 200
+  chkpt_interval: 10 # interval of epoch
+  chkpt_dir: 'chkpt'
+load:
+  wandb_load_path: ~
+  network_chkpt_path: ~
+  strict_load: false
+  resume_state_path: ~
+
