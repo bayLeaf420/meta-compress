@@ -19,6 +19,7 @@ train:
   batch_size: 2  # per GPU; x8 GPUs = DCVC's global --batch_size 16
   lambdas: [10, 2048]  # endpoints, log-spaced over DMCI's 64 qps by get_training_lambdas
   clip_norm: 0.1
+  compile: true  # torch.compile the net (default mode); false to debug or compare speed
   max_consecutive_skips: 100  # stop after this many non-finite-grad steps in a row
   # adapted from DCVC/train_image.py get_training_strategy: [n_epochs, lr, patch]
   # rows; DCVC uses patch 512 in the last 4 rows, kept at 256 here (PatchDataset).

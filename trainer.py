@@ -57,6 +57,9 @@ def train_loop(rank, cfg):
         cfg.data.use_background_generator = False
         setup(cfg, rank)
         torch.cuda.set_device(cfg.device)
+    # adapted from DCVC/src/utils/common.py init_train: inputs are always 256x256, so
+    # letting cuDNN benchmark and cache the fastest conv algorithms pays off
+    torch.backends.cudnn.benchmark = True
 
     # setup writer (rank 0 only; other ranks pass None, which train/test_model skip)
     writer = None

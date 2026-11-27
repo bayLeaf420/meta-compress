@@ -1,3 +1,4 @@
+import math
 import os
 import os.path as osp
 from collections import OrderedDict
@@ -22,6 +23,10 @@ class Model:
         self.cfg = cfg
         self.device = self.cfg.device
         self.net = net_arch.to(self.device)
+        if self.cfg.train.compile:
+            # nn.Module.compile works in place, so state_dict keys stay unprefixed
+            # (torch.compile(net) would add "_orig_mod." and break checkpoint loading)
+            self.net.compile()
         self.rank = rank
         if self.device != "cpu" and self.cfg.dist.gpus != 0:
             self.net = DDP(self.net, device_ids=[self.rank])
@@ -61,15 +66,15 @@ class Model:
         total_norm = clip_grad_norm_(
             self.net.parameters(), max_norm=self.cfg.train.clip_norm, error_if_nonfinite=False
         )
-        if torch.isfinite(total_norm):
+        # One host sync for loss and pre-clip norm (was three). The skip decision has to
+        # reach the host before step(), so one sync per step is the floor.
+        self.log.loss_v, self.log.grad_norm = torch.stack([loss_v.detach(), total_norm]).tolist()
+        if math.isfinite(self.log.grad_norm):
             self.optimizer.step()
             self.log.consecutive_skips = 0
         else:
             self.log.skipped_steps += 1
             self.log.consecutive_skips += 1
-        # set log
-        self.log.loss_v = loss_v.item()
-        self.log.grad_norm = total_norm.item()  # before clipping: clip_grad_norm_ returns the original norm
 
     def inference(self, model_input):
         self.net.eval()
