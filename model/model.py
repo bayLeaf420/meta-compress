@@ -55,6 +55,7 @@ class Model:
         self.log.grad_norm = 0.0
         # Same on every rank: DDP all-reduces grads before the norm, so all ranks skip together.
         self.log.consecutive_skips = 0
+        self.best = []  # (test_loss, path) of kept best checkpoints, lowest first
 
     def optimize_parameters(self, model_input, model_target):
         self.net.train()
@@ -76,6 +77,20 @@ class Model:
             self.log.skipped_steps += 1
             self.log.consecutive_skips += 1
 
+    def save_best(self, test_loss):
+        """Keep weights for the cfg.log.keep_best lowest test losses so far; delete the one that drops out."""
+        keep = self.cfg.log.keep_best
+        if not is_logging_process() or math.isnan(test_loss):
+            return
+        if len(self.best) == keep and test_loss >= self.best[-1][0]:
+            return
+        path = osp.join(self.cfg.log.chkpt_dir, "%s_best_epoch%d.pt" % (self.cfg.name, self.epoch))
+        torch.save(self.save_network(save_file=False), path)
+        self.best = sorted(self.best + [(test_loss, path)])
+        if len(self.best) > keep:
+            os.remove(self.best.pop()[1])
+        self._logger.info("Saved best checkpoint %s (test loss %.4f)" % (path, test_loss))
+
     def inference(self, model_input):
         self.net.eval()
         output = self.run_network(model_input)
@@ -96,8 +111,6 @@ class Model:
                 save_filename = "%s_%d.pt" % (self.cfg.name, self.step)
                 save_path = osp.join(self.cfg.log.chkpt_dir, save_filename)
                 torch.save(state_dict, save_path)
-                if self.cfg.log.use_wandb:
-                    wandb.save(save_path)
                 if is_logging_process():
                     self._logger.info("Saved network checkpoint to: %s" % save_path)
             return state_dict
@@ -122,7 +135,10 @@ class Model:
             else:
                 loaded_clean_net[k] = v
 
-        self.net.load_state_dict(loaded_clean_net, strict=self.cfg.load.strict_load)
+        # Load into the unwrapped net, as save_network saves it: a DDP wrapper expects
+        # "module."-prefixed keys, so with strict=False it would silently load nothing.
+        net = self.net.module if isinstance(self.net, DDP) else self.net
+        net.load_state_dict(loaded_clean_net, strict=self.cfg.load.strict_load)
         if is_logging_process() and add_log:
             self._logger.info(
                 "Checkpoint %s is loaded" % self.cfg.load.network_chkpt_path
@@ -140,8 +156,12 @@ class Model:
                 "epoch": self.epoch,
             }
             torch.save(state, save_path)
-            if self.cfg.log.use_wandb:
-                wandb.save(save_path)
+            # adapted from DCVC/src/utils/common.py save_status: resuming only needs the
+            # newest state, so drop this run's older ones (written first, then deleted)
+            for f in os.listdir(self.cfg.log.chkpt_dir):
+                old_path = osp.join(self.cfg.log.chkpt_dir, f)
+                if f.startswith(self.cfg.name + "_") and f.endswith(".state") and old_path != save_path:
+                    os.remove(old_path)
             if is_logging_process():
                 self._logger.info("Saved training state to: %s" % save_path)
 

@@ -8,6 +8,7 @@ claude_temp/
 deepseek_temp/
 .claude/
 .deepseek/
+.secrets/
 
 # just temporary folder...
 temp/

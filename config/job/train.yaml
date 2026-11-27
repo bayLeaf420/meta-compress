@@ -3,7 +3,7 @@ name: 'dmci_intra'
 working_dir: ???
 device: 'cuda'
 random_seed: ~
-num_epoch: 104  # trainer runs epochs 0..num_epoch inclusive -> 105, as DCVC's -e 105
+num_epoch: 800  # trainer runs epochs 0..num_epoch inclusive -> 801; epoch 800 lands on a checkpoint
 data:
   root: 'inputs'  # manifest paths are relative to this
   manifest: 'inputs/manifest.jsonl'
@@ -15,23 +15,25 @@ data:
   use_background_generator: true
   divide_dataset_per_gpu: true
 train:
-  num_workers: 4
-  batch_size: 2  # per GPU; x8 GPUs = DCVC's global --batch_size 16
+  num_workers: 24  # per GPU: 8 x 24 = 192 of the server's 224 cores; 8 could not keep up
+  batch_size: 64  # per GPU; x8 GPUs = 512 = 32x DCVC's global 16 (profile_batch: GPU saturates ~32-64)
   lambdas: [10, 2048]  # endpoints, log-spaced over DMCI's 64 qps by get_training_lambdas
   clip_norm: 0.1
   compile: true  # torch.compile the net (default mode); false to debug or compare speed
   max_consecutive_skips: 100  # stop after this many non-finite-grad steps in a row
   # adapted from DCVC/train_image.py get_training_strategy: [n_epochs, lr, patch]
   # rows; DCVC uses patch 512 in the last 4 rows, kept at 256 here (PatchDataset).
+  # Stretched for batch 512: epochs x 800/105 (rounded to sum to 800), lr x sqrt(32).
+  # DCVC original: [45,2e-4] [25,5e-5] [20,1e-5] [5,2e-4] [4,5e-5] [4,1e-5] [2,1e-6] [1,1e-6]
   schedule:
-    - [45, 2.0e-4, 256]
-    - [25, 5.0e-5, 256]
-    - [20, 1.0e-5, 256]
-    - [5, 2.0e-4, 256]
-    - [4, 5.0e-5, 256]
-    - [4, 1.0e-5, 256]
-    - [2, 1.0e-6, 256]
-    - [1, 1.0e-6, 256]
+    - [343, 1.13e-3, 256]
+    - [190, 2.83e-4, 256]
+    - [152, 5.66e-5, 256]
+    - [38, 1.13e-3, 256]
+    - [31, 2.83e-4, 256]
+    - [31, 5.66e-5, 256]
+    - [15, 5.66e-6, 256]
+    - [1, 5.66e-6, 256]
   optimizer:
     mode: 'adamw'
     adamw:
@@ -41,7 +43,7 @@ train:
         - 0.999
       weight_decay: 0.01  # torch AdamW default, which DCVC uses
 test:
-  num_workers: 4
+  num_workers: 24
   batch_size: 64
 model:
   ~
@@ -59,8 +61,9 @@ log:
     entity: ~
     project: 'metalearn-compress'
   summary_interval: 200 # interval of step; DCVC prints every 200
-  chkpt_interval: 10 # interval of epoch
+  chkpt_interval: 50 # interval of epoch; 0, 50, ..., 800 -> 17 saves (~11 GB)
   chkpt_dir: 'chkpt'
+  keep_best: 3  # weight checkpoints kept for the lowest test losses (<name>_best_epoch<N>.pt)
 load:
   wandb_load_path: ~
   network_chkpt_path: ~

@@ -22,6 +22,7 @@ def test_model(cfg, model, test_loader, writer):
             test_loop_len += 1
 
         total_test_loss /= test_loop_len
+        model.save_best(total_test_loss)
 
         if writer is not None:
             writer.logging_with_step(total_test_loss, model.step, "test_loss")
