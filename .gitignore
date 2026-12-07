@@ -9,9 +9,22 @@ deepseek_temp/
 .claude/
 .deepseek/
 .secrets/
+.helpful/
+checkpoints/
+
+# useful locally only
+previous-code/
+
+# markdowns
+AGENTS.md
+PROJECT.md
+README_TEMPLATE.md
 
 # just temporary folder...
 temp/
+
+# Save third party as is
+!third_party/*
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
