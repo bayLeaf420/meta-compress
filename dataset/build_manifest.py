@@ -1,6 +1,6 @@
 """Index every usable image under a data root as one JSONL row per image.
 
-    python preprocess/build_manifest.py --root inputs --out inputs/manifest.jsonl
+    python preprocess/build_manifest.py --root inputs/data --out inputs/manifest.jsonl
 
 Optionally add --patch_size and --min_side flags for patch size and minimum side settings.
 
@@ -126,7 +126,7 @@ if __name__ == "__main__":
     # add_help: Add a -h/---help option to parser, default is True.
     # allow_abbrev: Allows abbreviation if unambiguous, default True.
     # random error handling stuff and formatting/theme stuff.
-    ap.add_argument("--root", default="inputs")
+    ap.add_argument("--root", default="inputs/data")
     # argparse.ArgumentParser.add_argument() method: pass in name or flags, (name is '-foo', flag is '-f')
     # action: thing to do when encountering this arg.
     # nargs: number of command-line args that *should* be consumed(?) OH if n_args of an argument is '3' it will consume 3 consecutive arguments and assume convert them to a list of size 3.

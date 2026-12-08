@@ -5,17 +5,18 @@ import os
 import random
 import traceback
 
+# Provides interface with stack(LIFO) traces. Contains subroutine state info.
 import hydra
 import torch
 import torch.distributed as dist
-import torch.multiprocessing as mp
-from torch.utils.data.distributed import DistributedSampler
 import yaml
 from hydra.core.hydra_config import HydraConfig
-from omegaconf import OmegaConf, open_dict
+from omegaconf import OmegaConf, open_dict, DictConfig
+from torch.utils.data.distributed import DistributedSampler
+from torch.multiprocessing.spawn import spawn
 
 from dataset.dataloader import DataloaderMode, create_dataloader
-from model.model import Model, rd_loss
+from model.model import Model, rd_loss, rd_terms
 from model.model_arch import Net_arch
 from utils.test_model import test_model
 from utils.train_model import train_model
@@ -24,8 +25,9 @@ from utils.writer import Writer
 
 
 def setup(cfg, rank):
-    os.environ["MASTER_ADDR"] = cfg.dist.master_addr
-    os.environ["MASTER_PORT"] = cfg.dist.master_port
+    # Define Pytorch DDP env vars.
+    os.environ["MASTER_ADDR"] = cfg.dist.master_addr  # IP/hostname of machine running rank=0(main) process.
+    os.environ["MASTER_PORT"] = cfg.dist.master_port  # Open TCP port, handles initiation of communication setup.
     timeout_sec = 1800
     if cfg.dist.timeout is not None:
         os.environ["NCCL_BLOCKING_WAIT"] = "1"
@@ -33,12 +35,7 @@ def setup(cfg, rank):
     timeout = datetime.timedelta(seconds=timeout_sec)
 
     # initialize the process group
-    dist.init_process_group(
-        cfg.dist.mode,
-        rank=rank,
-        world_size=cfg.dist.gpus,
-        timeout=timeout,
-    )
+    dist.init_process_group(cfg.dist.mode, rank=rank, world_size=cfg.dist.gpus, timeout=timeout)
 
 
 def cleanup():
@@ -46,14 +43,13 @@ def cleanup():
 
 
 def distributed_run(fn, cfg):
-    mp.spawn(fn, args=(cfg,), nprocs=cfg.dist.gpus, join=True)
+    spawn(fn, args=(cfg,), nprocs=cfg.dist.gpus, join=True) # 'spawn' creates 'nprocs' number of proceses that run function 'fn' with 'args'
 
 
 def train_loop(rank, cfg):
     logger = get_logger(cfg, os.path.basename(__file__))
     if cfg.device == "cuda" and cfg.dist.gpus != 0:
-        cfg.device = rank
-        # turn off background generator when distributed run is on
+        cfg.device = rank # turn off background generator when distributed run is on
         cfg.data.use_background_generator = False
         setup(cfg, rank)
         torch.cuda.set_device(cfg.device)
@@ -64,30 +60,31 @@ def train_loop(rank, cfg):
     # setup writer (rank 0 only; other ranks pass None, which train/test_model skip)
     writer = None
     if is_logging_process():
-        # set log/checkpoint dir
-        os.makedirs(cfg.log.chkpt_dir, exist_ok=True)
-        # set writer (tensorboard / wandb)
-        writer = Writer(cfg, "wandb")
+        os.makedirs(cfg.log.chkpt_dir, exist_ok=True) # set log/checkpoint dir
+        writer = Writer(cfg, "wandb") # set writer (tensorboard / wandb)
         cfg_str = OmegaConf.to_yaml(cfg)
-        logger.info("Config:\n" + cfg_str)
-        if cfg.data.manifest == "" or cfg.data.root == "":
-            logger.error("data manifest or root cannot be empty.")
-            raise Exception("Please specify data.manifest and data.root")
-        logger.info("Set up train process")
-        logger.info("BackgroundGenerator is turned off when Distributed running is on")
+
+    else:
+        logger.disabled = True
+        cfg_str = ""
+
+    logger.info("Config:\n" + cfg_str)
+    if cfg.data.manifest == "" or cfg.data.root == "":
+        logger.error("data manifest or root cannot be empty.")
+        raise Exception("Please specify data.manifest and data.root")
+    logger.info("Set up train process")
+    logger.info("BackgroundGenerator is turned off when Distributed running is on")
 
     # make dataloader
-    if is_logging_process():
-        logger.info("Making train dataloader...")
+    logger.info("Making train dataloader...")
     train_loader = create_dataloader(cfg, DataloaderMode.train, rank)
-    if is_logging_process():
-        logger.info("Making test dataloader...")
+    logger.info("Making test dataloader...")
     test_loader = create_dataloader(cfg, DataloaderMode.test, rank)
 
     # init Model
     net_arch = Net_arch(cfg)
     loss_f = rd_loss
-    model = Model(cfg, net_arch, loss_f, rank)
+    model = Model(cfg, net_arch, loss_f, rank, terms_f=rd_terms)
 
     # load training state / network checkpoint
     if cfg.load.resume_state_path is not None:
@@ -95,8 +92,7 @@ def train_loop(rank, cfg):
     elif cfg.load.network_chkpt_path is not None:
         model.load_network()
     else:
-        if is_logging_process():
-            logger.info("Starting new training run.")
+        logger.info("Starting new training run.")
 
     try:
         if cfg.dist.gpus == 0 or cfg.data.divide_dataset_per_gpu:
@@ -114,13 +110,13 @@ def train_loop(rank, cfg):
                 model.save_training_state()
             if model.epoch % cfg.test.interval == 0:
                 test_model(cfg, model, test_loader, writer)
-        if is_logging_process():
-            logger.info("End of Train")
+        logger.info("End of Train")
+
     except Exception as e:
-        if is_logging_process():
-            logger.error(traceback.format_exc())
-        else:
-            traceback.print_exc()
+        logger.error(traceback.format_exc())
+        traceback.print_exc()
+        raise
+
     finally:
         if cfg.dist.gpus != 0:
             cleanup()

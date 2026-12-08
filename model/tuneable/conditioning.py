@@ -1,0 +1,80 @@
+import torch
+from torch import Tensor, nn
+
+from model.tuneable.embed import ClassEmbedding, ScalarEmbedding
+
+
+# adapted from previous-code/prev-code-1/model/model.py:248-255 (embedders), 320-334 (std 0.02 init), 385-389 (sum).
+# Changed: added a dt embedder; lam and mode embedders exist only if named in cond_inputs; inputs are fed as t*1000,
+# dt*1000 and log(lam) so the max_period-10000 sinusoids vary; the lam embedding is zeroed for lossless samples
+# (mode == 1), whose lam is replaced by 1.0 before the log so no NaN appears.
+class Conditioner(nn.Module):
+    """Sum of per-input embeddings of t, dt and, if enabled, lam and mode into one conditioning vector c."""
+
+    def __init__(self, embed_dim: int, cond_inputs: tuple[str, ...]):
+        super().__init__()
+        assert "lam" not in cond_inputs or "mode" in cond_inputs  # the lossless mask needs mode
+        self.t_embedder = ScalarEmbedding(embed_dim)
+        self.dt_embedder = ScalarEmbedding(embed_dim)
+        self.lam_embedder = ScalarEmbedding(embed_dim) if "lam" in cond_inputs else None
+        self.mode_embedder = ClassEmbedding(2, embed_dim) if "mode" in cond_inputs else None  # row 2 spare
+        self.initialize_weights()
+
+    def initialize_weights(self) -> None:
+        """Normal(0, 0.02) init of the embedder weights, as DiT."""
+        for emb in (self.t_embedder, self.dt_embedder, self.lam_embedder):
+            if emb is not None:
+                nn.init.normal_(emb.mlp[0].weight, std=0.02)
+                nn.init.normal_(emb.mlp[2].weight, std=0.02)
+        if self.mode_embedder is not None:
+            nn.init.normal_(self.mode_embedder.embedding_table.weight, std=0.02)
+
+    def forward(self, t: Tensor, dt: Tensor, lam: Tensor | None = None, mode: Tensor | None = None) -> Tensor:
+        """Return c [B, D] from t, dt [B] in [0, 1], lam [B] > 0 and mode [B] long (0 lossy, 1 lossless)."""
+        c = self.t_embedder(t * 1000) + self.dt_embedder(dt * 1000)  # 2 x [B] -> [B, D]
+        if self.lam_embedder is not None:
+            lossy = mode == 0  # [B] bool
+            lam = torch.where(lossy, lam, torch.ones_like(lam))  # placeholder 1.0 for lossless samples
+            c = c + self.lam_embedder(lam.log()) * lossy[:, None]  # [B] -> [B, D], zero rows where lossless
+        if self.mode_embedder is not None:
+            c = c + self.mode_embedder(mode)  # [B] -> [B, D]
+        return c
+
+
+# adapted from previous-code/prev-code-1/model/model.py:212-214 (adaLN_modulation) and 336-339 (zero init).
+# Changed: one instance shared by all blocks (adaLN-single, PixArt-alpha) instead of one per block; the six chunks
+# are not split here, because each block first applies its own s_i * S(c) + E_i to the whole 6D vector.
+class SharedModulation(nn.Module):
+    """S(c) = Linear(SiLU(c)), D -> 6D, zero-initialised so every gate starts at 0."""
+
+    def __init__(self, embed_dim: int):
+        super().__init__()
+        self.adaLN_modulation = nn.Sequential(nn.SiLU(), nn.Linear(embed_dim, 6 * embed_dim, bias=True))
+        nn.init.zeros_(self.adaLN_modulation[-1].weight)
+        nn.init.zeros_(self.adaLN_modulation[-1].bias)
+
+    def forward(self, c: Tensor) -> Tensor:
+        """Return S(c) [B, 6D], ordered shift1, scale1, gate1, shift2, scale2, gate2."""
+        return self.adaLN_modulation(c)  # [B, D] -> [B, 6D]
+
+
+# adapted from previous-code/prev-code-1/model/model.py:23-34: jaxtyping annotations stripped, docstring shortened.
+def modulate(x: Tensor, shift: Tensor, scale: Tensor) -> Tensor:
+    """adaLN affine x * (1 + scale) + shift, with [B, D] shift/scale broadcast over the tokens of x [B, N, D]."""
+    return x * (1 + scale.unsqueeze(1)) + shift.unsqueeze(1)  # [B, D] -> [B, 1, D], broadcast over N
+
+
+class BlockModulation(nn.Module):
+    """Per-block modulation m_i = s_i * S(c)[slice] + E_i over n_chunks chunks of S(c) starting at first_chunk."""
+
+    def __init__(self, embed_dim: int, n_chunks: int, first_chunk: int = 0):
+        super().__init__()
+        self.n_chunks = n_chunks
+        self.start, self.stop = first_chunk * embed_dim, (first_chunk + n_chunks) * embed_dim
+        self.s = nn.Parameter(torch.ones(n_chunks * embed_dim))  # s_i, ones: m_i = S(c) at init
+        self.E = nn.Parameter(torch.zeros(n_chunks * embed_dim))  # E_i, zeros: m_i = S(c) at init
+
+    def forward(self, shared: Tensor) -> tuple[Tensor, ...]:
+        """Return n_chunks tensors [B, D] from S(c) [B, 6D]."""
+        m = self.s * shared[:, self.start:self.stop] + self.E  # [B, 6D] -> [B, n_chunks * D]
+        return m.chunk(self.n_chunks, dim=-1)  # [B, n_chunks * D] -> n_chunks x [B, D]

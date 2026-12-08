@@ -51,3 +51,6 @@ def train_model(cfg, model, train_loader, writer):
                 writer.logging_with_step(loss, model.step, "train_loss")
                 writer.logging_with_step(model.log.skipped_steps, model.step, "skipped_steps")
                 writer.logging_with_step(model.log.grad_norm, model.step, "grad_norm")
+                # shared prefix groups the unweighted loss terms in one wandb section, to overlay in one panel
+                for name, value in model.log.terms.items():
+                    writer.logging_with_step(value, model.step, f"train_terms/{name}")

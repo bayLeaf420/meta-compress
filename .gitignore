@@ -1,5 +1,4 @@
 # logs, checkpoints
-chkpt/
 logs/
 dataset/meta/
 outputs/
@@ -9,11 +8,14 @@ deepseek_temp/
 .claude/
 .deepseek/
 .secrets/
+.reports/
 .helpful/
-checkpoints/
+
+!outputs/.gitkeep
 
 # useful locally only
 previous-code/
+playground/
 
 # markdowns
 AGENTS.md
@@ -24,7 +26,10 @@ README_TEMPLATE.md
 temp/
 
 # Save third party as is
-!third_party/*
+# third_party: keep only each subfolder, its .gitkeep and LICENSE
+third_party/*/*
+!third_party/*/.gitkeep
+!third_party/*/LICENSE*
 
 # Byte-compiled / optimized / DLL files
 __pycache__/

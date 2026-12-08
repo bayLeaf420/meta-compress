@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Download training corpora into $ROOT (default: inputs/). Run inside tmux.
+# Download training corpora into $ROOT (default: inputs/data/). Run inside tmux.
 #
 #   preprocess/download.sh div2k flickr2k clic2020 flicker2w openimages imagenet
 #
@@ -14,9 +14,9 @@ set -euo pipefail
 # 'pipefail': If set, return value of pipeline is the return value of the last command to exit with non-zero status. 0 if everything executed succesfully.
 # "Pipeline" is a series of shell commands.
 
-ROOT="${ROOT:-inputs}"
+ROOT="${ROOT:-inputs/data}"
 # ROOT is declared as a parameter (imagine c++ 'const string') by "${ROOT}". Whenever ROOT = "my_dir" is passed, $ROOT or ${ROOT} extracts the value in the const 'variable' named 'ROOT'. Basically dereferencing a pointer.
-# -inputs: Creats default value of ROOT as the string "inputs".
+# -inputs/data: Creats default value of ROOT as the string "inputs/data".
 
 mkdir -p "$ROOT"
 # -p flag to mkdir allows creating whole paths at once. Basically calling mkdir animals/cats/siamese fails if 'animals/' and 'cats/' directories don't exist. But -p lets mkdir create the two parent directories as well. Remember: relative paths still apply here.

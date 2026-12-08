@@ -5,7 +5,7 @@ device: 'cuda'
 random_seed: ~
 num_epoch: 400  # trainer runs epochs 0..num_epoch inclusive -> 401; epoch 400 lands on a checkpoint
 data:
-  root: 'inputs'  # manifest paths are relative to this
+  root: 'inputs/data'  # manifest paths are relative to this
   manifest: 'inputs/manifest.jsonl'
   test_fraction: 0.1  # of images, not patches
   split_seed: 0  # fixed, independent of random_seed, so the test set never moves
