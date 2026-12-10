@@ -3,22 +3,22 @@ import torch
 from model.tuneable.conditioning import BlockModulation, Conditioner, SharedModulation, modulate
 
 D = 64
-FULL = ("t", "dt", "lam", "mode")
+FULL = ("r", "t", "lam", "mode")
 
 
 def test_c_shape_search_and_full():
-    t, dt = torch.tensor([0.0, 0.3, 0.9]), torch.tensor([1.0, 0.5, 0.1])
-    assert Conditioner(D, ("t", "dt"))(t, dt).shape == (3, D)
+    r, t = torch.tensor([0.0, 0.3, 0.1]), torch.tensor([1.0, 0.5, 0.1])  # r <= t
+    assert Conditioner(D, ("r", "t"))(r, t).shape == (3, D)
     lam, mode = torch.tensor([0.01, 1.0, 100.0]), torch.tensor([0, 0, 1])
-    assert Conditioner(D, FULL)(t, dt, lam, mode).shape == (3, D)
+    assert Conditioner(D, FULL)(r, t, lam, mode).shape == (3, D)
 
 
 def test_lam_ignored_when_lossless():
     cond = Conditioner(D, FULL)
-    t, dt = torch.tensor([0.5, 0.5]), torch.tensor([0.5, 0.5])
+    r, t = torch.tensor([0.25, 0.25]), torch.tensor([0.5, 0.5])
     mode = torch.tensor([0, 1])  # sample 0 lossy, sample 1 lossless
-    c_lo = cond(t, dt, torch.tensor([0.01, 0.01]), mode)
-    c_hi = cond(t, dt, torch.tensor([100.0, 0.0]), mode)  # lam 0 would give log(0) = -inf if not masked
+    c_lo = cond(r, t, torch.tensor([0.01, 0.01]), mode)
+    c_hi = cond(r, t, torch.tensor([100.0, 0.0]), mode)  # lam 0 would give log(0) = -inf if not masked
     assert torch.isfinite(c_hi).all()
     torch.testing.assert_close(c_lo[1], c_hi[1])  # lossless: same c for any lam
     assert not torch.allclose(c_lo[0], c_hi[0])  # lossy: lam changes c

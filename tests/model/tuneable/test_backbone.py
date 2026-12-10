@@ -15,14 +15,15 @@ def tiny(layer_types: list[str], cond_inputs: tuple[str, ...], ffn_layer: str = 
 @pytest.mark.parametrize("layer_types", LAYERS)
 @pytest.mark.parametrize("ffn_layer", ["mlp", "swiglu"])
 def test_output_shape_non_square(layer_types, ffn_layer):
-    x, t, dt = torch.rand(2, 3, 32, 48), torch.rand(2), torch.rand(2)
-    assert tiny(layer_types, ("t", "dt"), ffn_layer)(x, t, dt).shape == (2, 6, 32, 48)
+    x, r, t = torch.rand(2, 3, 32, 48), torch.tensor([0.1, 0.4]), torch.tensor([0.6, 0.4])  # r <= t
+    assert tiny(layer_types, ("r", "t"), ffn_layer)(x, r, t).shape == (2, 6, 32, 48)
 
 
 @pytest.mark.parametrize("layer_types", LAYERS)
 def test_every_parameter_gets_a_gradient(layer_types):
-    net = tiny(layer_types, ("t", "dt", "lam", "mode"))
-    out = net(torch.rand(2, 3, 32, 48), torch.rand(2), torch.rand(2), torch.tensor([0.1, 1.0]), torch.tensor([0, 1]))
+    net = tiny(layer_types, ("r", "t", "lam", "mode"))
+    r, t = torch.tensor([0.1, 0.4]), torch.tensor([0.6, 0.4])  # r <= t
+    out = net(torch.rand(2, 3, 32, 48), r, t, torch.tensor([0.1, 1.0]), torch.tensor([0, 1]))
     out.sum().backward()
     missing = [n for n, p in net.named_parameters() if p.grad is None]
     assert missing == []  # an unused parameter would break DDP without find_unused_parameters
@@ -35,9 +36,9 @@ def test_layer_types_from_genes():
 
 def test_count_params_by_hand():
     net = Backbone(in_chans=3, out_chans=6, patch_size=4, embed_dim=64, head_dim=64, layer_types=["attn", "conv"],
-                   dw_kernel=3, ffn_ratio=2.0, ffn_layer="mlp", n_registers=4, cond_inputs=("t", "dt"))
+                   dw_kernel=3, ffn_ratio=2.0, ffn_layer="mlp", n_registers=4, cond_inputs=("r", "t"))
     patchify = (48 * 3 * 4 * 4 + 48) + (48 * 64 + 64) + 48  # DCT conv + 1x1 proj + gate scale
-    conditioner = 2 * ((256 * 64 + 64) + (64 * 64 + 64))  # t and dt ScalarEmbedding MLPs
+    conditioner = 2 * ((256 * 64 + 64) + (64 * 64 + 64))  # r and t ScalarEmbedding MLPs
     shared = 64 * 384 + 384  # S(c) Linear D -> 6D
     registers = 4 * 64
     mlp = (64 * 128 + 128) + (128 * 64 + 64)  # ffn_ratio 2

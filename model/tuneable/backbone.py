@@ -44,13 +44,13 @@ class Backbone(nn.Module):
         self.final_modulation = BlockModulation(embed_dim, n_chunks=2)  # s_f, E_f on shift1, scale1
         self.unpatchify = Unpatchify(patch_size, out_chans, embed_dim)
 
-    def forward(self, x: Tensor, t: Tensor, dt: Tensor, lam: Tensor | None = None,
+    def forward(self, x: Tensor, r: Tensor, t: Tensor, lam: Tensor | None = None,
                 mode: Tensor | None = None) -> Tensor:
         """x [B, in_chans, H, W] with H, W divisible by patch_size -> raw output [B, out_chans, H, W]."""
         B, _, H, W = x.shape
         assert H % self.patch_size == 0 and W % self.patch_size == 0
         h, w = H // self.patch_size, W // self.patch_size
-        shared = self.shared_modulation(self.conditioner(t, dt, lam, mode))  # [B] inputs -> c [B, D] -> S(c) [B, 6D]
+        shared = self.shared_modulation(self.conditioner(r, t, lam, mode))  # [B] inputs -> c [B, D] -> S(c) [B, 6D]
         rope = self.rope(H=h, W=w)  # (cos_y, sin_y) [h, K, M], (cos_x, sin_x) [w, K, M]
 
         x = self.patchify(x).flatten(1, 2)  # [B, in_chans, H, W] -> [B, h, w, D] -> [B, hw, D]

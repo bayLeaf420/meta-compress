@@ -1,0 +1,71 @@
+import math
+
+import torch
+from torch import Tensor
+from torch.distributions import Normal, kl_divergence
+from torch.func import jvp
+from torch.nn.attention import SDPBackend, sdpa_kernel
+
+
+def kl_codelength(mu: Tensor, sigma: Tensor, mu_p: float = 0.0, sigma_p: float = 1.0) -> Tensor:
+    """Bits per image of KL(N(mu, sigma^2) || N(mu_p, sigma_p^2)), summed over elements (training.typ Codelength)."""
+    prior = Normal(mu.new_tensor(mu_p), mu.new_tensor(sigma_p))
+    kl = kl_divergence(Normal(mu, sigma), prior)  # [B, C, H, W] nats per element
+    return kl.flatten(1).sum(1) / math.log(2)  # [B, C, H, W] -> [B] bits
+
+
+def _col(s: Tensor) -> Tensor:
+    """[B] -> [B, 1, 1, 1], to broadcast a per-sample time over C, H, W."""
+    return s.view(-1, 1, 1, 1)
+
+
+JVP_SG = True  # stop-gradient on du/dr and du/dt in V; False also trains through the JVP (second-order backward)
+
+
+# adapted from third_party/pMF/pmf.py:411-431 (u_fn, jax.jvp, V, loss_u). Changed: JAX -> torch.func.jvp; encoder side
+# of training.typ: the input zeta_r = r eps + (1 - r) x slides with r (tangent (eps - x, 1), t fixed), u is the
+# endpoint form (eps_hat - zeta_r) / (1 - r) with eps_hat = mu + sigma * xi, and V = u - (t - r) sg(du/dr); the target
+# eps - x is not detached (it carries the adapter's gradient); no adaptive weight, no auxiliary v-head, no 0.05 clip.
+def encoder_distortion(enc, x: Tensor, eps: Tensor, r: Tensor, t: Tensor, xi: Tensor, lam: Tensor | None = None,
+                       mode: Tensor | None = None) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+    """Return (per-image ||V_theta - v_enc||^2 [B], mu, sigma, eps_hat), the last three [B, C, H, W] at the primal."""
+
+    def u_fn(zeta_r: Tensor, r_: Tensor):
+        mu, sigma = enc.pred(zeta_r, r_, t, lam, mode)  # 2 x [B, C, H, W]
+        eps_hat = mu + sigma * xi  # reparameterised endpoint
+        return (eps_hat - zeta_r) / (1 - _col(r_)), (mu, sigma, eps_hat)
+
+    v_enc = eps - x  # [B, C, H, W] target velocity, also the tangent of zeta_r in r
+    zeta_r = _col(r) * eps + (1 - _col(r)) * x
+    with sdpa_kernel(SDPBackend.MATH):  # the flash / efficient SDPA kernels have no forward-mode AD
+        u, du_dr, (mu, sigma, eps_hat) = jvp(u_fn, (zeta_r, r), (v_enc, torch.ones_like(r)), has_aux=True)
+    V = u - _col(t - r) * (du_dr.detach() if JVP_SG else du_dr)  # [B, C, H, W]
+    return (V - v_enc).pow(2).flatten(1).sum(1), mu, sigma, eps_hat  # [B, C, H, W] -> [B]
+
+
+# adapted from third_party/pMF/pmf.py:411-431 (u_fn, jax.jvp, V, loss_u). Changed: JAX -> torch.func.jvp; decoder side
+# of training.typ: the input z_t = t eps_hat + (1 - t) x slides with t (tangent (eps_hat - x, 1), r fixed), u is pMF's
+# endpoint form (z_t - x_phi) / t with x_phi the decoder mean, and V = u + (t - r) sg(du/dt); the target eps_hat - x is
+# not detached (it carries the encoder's gradient); no adaptive weight, no auxiliary v-head, no 0.05 clip on t.
+def decoder_distortion(dec, x: Tensor, eps_hat: Tensor, r: Tensor, t: Tensor, lam: Tensor | None = None,
+                       mode: Tensor | None = None) -> tuple[Tensor, Tensor]:
+    """Return (per-image ||V_phi - v_dec||^2 [B], x_phi [B, C, H, W] at the primal)."""
+
+    def u_fn(z_t: Tensor, t_: Tensor):
+        x_phi, _ = dec.pred(z_t, r, t_, lam, mode)  # [B, C, H, W]; the scale b is unused by the MSE kernel
+        return (z_t - x_phi) / _col(t_), x_phi
+
+    v_dec = eps_hat - x  # [B, C, H, W] target velocity, also the tangent of z_t in t
+    z_t = _col(t) * eps_hat + (1 - _col(t)) * x
+    with sdpa_kernel(SDPBackend.MATH):  # the flash / efficient SDPA kernels have no forward-mode AD
+        u, du_dt, x_phi = jvp(u_fn, (z_t, t), (v_dec, torch.ones_like(t)), has_aux=True)
+    V = u + _col(t - r) * (du_dt.detach() if JVP_SG else du_dt)  # [B, C, H, W]
+    return (V - v_dec).pow(2).flatten(1).sum(1), x_phi  # [B, C, H, W] -> [B]
+
+
+# adapted from model/model.py:15-17 (rd_loss): same (output, target) signature for Model, 'target' unused, per-sample
+# weighting then batch mean. Changed: the terms are TuneableCodec's; the weighting is training.typ's full loss.
+def tuneable_loss(output: dict[str, Tensor], target: Tensor) -> Tensor:
+    """Mean over the batch of codelength + lam * (dec_dist + beta * enc_dist). 'target' is unused."""
+    o = output
+    return (o["codelength"] + o["lam"] * (o["dec_dist"] + o["beta"] * o["enc_dist"])).mean()  # [B] -> scalar

@@ -18,10 +18,20 @@ from torch.multiprocessing.spawn import spawn
 from dataset.dataloader import DataloaderMode, create_dataloader
 from model.model import Model, rd_loss, rd_terms
 from model.model_arch import Net_arch
+from model.tuneable.losses import tuneable_loss
+from model.tuneable.net import TuneableCodec
 from utils.test_model import test_model
 from utils.train_model import train_model
 from utils.utils import get_logger, is_logging_process, set_random_seed
 from utils.writer import Writer
+
+
+def build_net(cfg):
+    """(net, loss_f, terms_f): TuneableCodec if cfg.model.kind == "tuneable", else the DMCI Net_arch."""
+    if cfg.model is not None and cfg.model.get("kind") == "tuneable":
+        kwargs = OmegaConf.to_container(cfg.model.tuneable, resolve=True)  # plain dict, so dec_net is a dict
+        return TuneableCodec(**kwargs), tuneable_loss, None
+    return Net_arch(cfg), rd_loss, rd_terms
 
 
 def setup(cfg, rank):
@@ -82,9 +92,8 @@ def train_loop(rank, cfg):
     test_loader = create_dataloader(cfg, DataloaderMode.test, rank)
 
     # init Model
-    net_arch = Net_arch(cfg)
-    loss_f = rd_loss
-    model = Model(cfg, net_arch, loss_f, rank, terms_f=rd_terms)
+    net_arch, loss_f, terms_f = build_net(cfg)
+    model = Model(cfg, net_arch, loss_f, rank, terms_f=terms_f)
 
     # load training state / network checkpoint
     if cfg.load.resume_state_path is not None:

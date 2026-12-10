@@ -106,7 +106,10 @@ class Model:
 
     def run_network(self, model_input):
         model_input = model_input.to(self.device)
-        output = self.net(model_input)
+        # bf16 autocast if cfg.train.bf16 (default off); bf16 needs no GradScaler. Buffers and params stay fp32.
+        bf16 = bool(self.cfg.train.get("bf16", False))
+        with torch.autocast(device_type=torch.device(self.device).type, dtype=torch.bfloat16, enabled=bf16):
+            output = self.net(model_input)
         return output
 
     def save_network(self, save_file=True):

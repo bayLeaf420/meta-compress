@@ -5,33 +5,33 @@ from model.tuneable.embed import ClassEmbedding, ScalarEmbedding
 
 
 # adapted from previous-code/prev-code-1/model/model.py:248-255 (embedders), 320-334 (std 0.02 init), 385-389 (sum).
-# Changed: added a dt embedder; lam and mode embedders exist only if named in cond_inputs; inputs are fed as t*1000,
-# dt*1000 and log(lam) so the max_period-10000 sinusoids vary; the lam embedding is zeroed for lossless samples
+# Changed: added a second time embedder (r, alongside t); lam and mode embedders exist only if named in cond_inputs;
+# inputs are fed as r*1000, t*1000 and log(lam) so the max_period-10000 sinusoids vary; the lam embedding is zeroed for lossless samples
 # (mode == 1), whose lam is replaced by 1.0 before the log so no NaN appears.
 class Conditioner(nn.Module):
-    """Sum of per-input embeddings of t, dt and, if enabled, lam and mode into one conditioning vector c."""
+    """Sum of per-input embeddings of the times r, t and, if enabled, lam and mode into one conditioning vector c."""
 
     def __init__(self, embed_dim: int, cond_inputs: tuple[str, ...]):
         super().__init__()
         assert "lam" not in cond_inputs or "mode" in cond_inputs  # the lossless mask needs mode
+        self.r_embedder = ScalarEmbedding(embed_dim)
         self.t_embedder = ScalarEmbedding(embed_dim)
-        self.dt_embedder = ScalarEmbedding(embed_dim)
         self.lam_embedder = ScalarEmbedding(embed_dim) if "lam" in cond_inputs else None
         self.mode_embedder = ClassEmbedding(2, embed_dim) if "mode" in cond_inputs else None  # row 2 spare
         self.initialize_weights()
 
     def initialize_weights(self) -> None:
         """Normal(0, 0.02) init of the embedder weights, as DiT."""
-        for emb in (self.t_embedder, self.dt_embedder, self.lam_embedder):
+        for emb in (self.r_embedder, self.t_embedder, self.lam_embedder):
             if emb is not None:
                 nn.init.normal_(emb.mlp[0].weight, std=0.02)
                 nn.init.normal_(emb.mlp[2].weight, std=0.02)
         if self.mode_embedder is not None:
             nn.init.normal_(self.mode_embedder.embedding_table.weight, std=0.02)
 
-    def forward(self, t: Tensor, dt: Tensor, lam: Tensor | None = None, mode: Tensor | None = None) -> Tensor:
-        """Return c [B, D] from t, dt [B] in [0, 1], lam [B] > 0 and mode [B] long (0 lossy, 1 lossless)."""
-        c = self.t_embedder(t * 1000) + self.dt_embedder(dt * 1000)  # 2 x [B] -> [B, D]
+    def forward(self, r: Tensor, t: Tensor, lam: Tensor | None = None, mode: Tensor | None = None) -> Tensor:
+        """Return c [B, D] from times r <= t [B] in [0, 1], lam [B] > 0 and mode [B] long (0 lossy, 1 lossless)."""
+        c = self.r_embedder(r * 1000) + self.t_embedder(t * 1000)  # 2 x [B] -> [B, D]
         if self.lam_embedder is not None:
             lossy = mode == 0  # [B] bool
             lam = torch.where(lossy, lam, torch.ones_like(lam))  # placeholder 1.0 for lossless samples

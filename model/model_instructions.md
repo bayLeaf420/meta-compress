@@ -5,7 +5,7 @@ This file tells a future session how to write P0, the hand-written backbone netw
 ## 1. Scope and rules
 
 - Delivers: model code only. Not in scope: losses, training loop, Optuna search code, Hydra config files, changes to `model/model_arch.py` (Net_arch still subclasses DCVC's DMCI; switching it is a later, separate task).
-- The model must: run in lossy and lossless mode; condition on flow time `t`, step size `dt`, rate weight `lam` (lambda), and a `mode` class (0 = lossy, 1 = lossless); stack a per-layer mix of global-attention ViT blocks and ConvNeXt depthwise-conv blocks; expose every architecture knob the NAS searches as a constructor argument (see section 6).
+- The model must: run in lossy and lossless mode; condition on the two flow times `r <= t`, rate weight `lam` (lambda), and a `mode` class (0 = lossy, 1 = lossless); stack a per-layer mix of global-attention ViT blocks and ConvNeXt depthwise-conv blocks; expose every architecture knob the NAS searches as a constructor argument (see section 6).
 - `AGENTS.md` applies in full: declare CLASS and PIECE first, one piece per turn, at most 1 file and about 60 added lines per turn, smoke-run every piece and give a copy-pasteable CHECK, log runs per the Evidence section. Read `.claude/napkin.md` at the start.
 - Sourcing (Code Sourcing case 2): reuse `previous-code/prev-code-2/layers/` (already adapted from DINOv3; keep its license headers) and patterns from `previous-code/prev-code-1/`. When copying from `previous-code/`, add a comment `# adapted from previous-code/<path>` saying what changed and why.
 - Do not port model code from `third_party/JiT` or `third_party/pMF`; they are references for the training algorithm and inference only. Never edit anything under `third_party/`.
@@ -40,29 +40,33 @@ model/tuneable/
 ```python
 Backbone(in_chans: int, out_chans: int, patch_size: int, embed_dim: int, head_dim: int, layer_types: list[str], dw_kernel: int, ffn_ratio: float, ffn_layer: str, n_registers: int, cond_inputs: tuple[str, ...], rope_max_period_px: float = 4096.0)
 
-Backbone.forward(x, t, dt, lam=None, mode=None) -> Tensor
+Backbone.forward(x, r, t, lam=None, mode=None) -> Tensor
 ```
 
 | Argument | Shape / type | Meaning |
 |---|---|---|
 | x | [B, in_chans, H, W] | input state; H and W divisible by patch_size (assert it); any H, W up to 1024x1024 or more (size-agnostic, no fixed resolution). Callers pad right/bottom to a multiple of patch_size (replicate or reflect, not zeros) and crop outputs back, as DCVC's `get_padding_size` (`third_party/DCVC/src/models/common_model.py:103-108`); `Backbone` itself does not pad |
-| t | [B] float in [0, 1] | time label of the input state (latent at 0, image at 1); for the encoder this is the notes' r |
-| dt | [B] float in [0, \|endpoint_time - t\|] | step size the network is asked to jump: encoder [0, t] (down towards the latent), decoder [0, 1 - t] (up towards the image); the upper bound means jump to the endpoint in one step |
+| r | [B] float in [0, 1] | earlier time of the jump; the encoder's input state is at r |
+| t | [B] float in [r, 1] | later time of the jump; the decoder's input state is at t. Encoder t = 1 or decoder r = 0 means jump to the endpoint in one step |
 | lam | [B] float > 0, or None | rate-distortion weight; required only when "lam" is in cond_inputs |
 | mode | [B] long, or None | 0 lossy, 1 lossless; required only when "mode" is in cond_inputs |
 | return | [B, out_chans, H, W] | raw output |
 
 - Encoder: Backbone(in_chans=3, out_chans=6). Split the output: mu_y = out[:, :3], b_y = softplus(out[:, 3:]) (positive scale, as in `previous-code/prev-code-1/model/model.py:140-170` FinalLayer).
 - Decoder: Backbone(in_chans=3, out_chans=6), same split into mu_x, b_x.
-- Flow state conventions follow the training notes (`.reports/notes/content/training.typ`): one time axis for both networks, latent e at time 0 and image x at time 1, always t <= r. The encoder's input is z_r = r*x + (1-r)*e and it steps down in time towards the latent (`Encoder.endpoint_time = 0`); the decoder's input is z_t = t*x + (1-t)*e and it steps up in time towards the image (`Decoder.endpoint_time = 1`). Velocities point from image to latent, so a step towards the image is dx = -v dt. The network predicts the endpoint (mu, b); one step is state_next = state + dt * (endpoint - state) / \|endpoint_time - t\| (r for the encoder, 1 - t for the decoder), with dt also fed to the network (`codec.py` `jump`). How dt is trained is out of scope for P0.
+- Flow state conventions (pMF convention, decided 2026-12-09): one time axis for both networks, image x at time 0 and latent e at time 1, always r <= t, and times are passed as (r, t), never as a gap. Velocities point from image to latent (target v = e - x).
+  - Encoder: input zeta_r = r*e + (1-r)*x; predicts e_theta = enc(zeta_r, r, t, lam); u_theta = (e_theta - zeta_r)/(1-r); jumps forward from r to t (`Encoder.endpoint_time = 1`); training uses V_theta = u_theta - (t-r) du_theta/dr.
+  - Decoder: input z_t = t*e_hat + (1-t)*x; predicts x_phi = dec(z_t, r, t, lam); u_phi = (z_t - x_phi)/t; jumps back from t to r (`Decoder.endpoint_time = 0`); training uses V_phi = u_phi + (t-r) du_phi/dt.
+  - One jump moves the share \|t - r\| / \|endpoint_time - t_in\| of the way from the state to the predicted endpoint, t_in being r (encoder) or t (decoder) (`codec.py` `jump`). How (r, t) are sampled in training is out of scope for P0.
+  - `.reports/notes/content/training.typ` derives the losses in this convention; its algebra is checked by `claude_temp/check_loss_expansion.py` and `claude_temp/check_gaussian_sections.py`. The previous convention (e at 0, x at 1, t <= r, step size dt fed to the network) is retired everywhere.
 
 ## 4. Conditioning
 
 ### Conditioning vector c
 
-- c = sum of embeddings, each [B, D] with D = embed_dim: `ScalarEmbedding(t)` + `ScalarEmbedding(dt)` (always), + `ScalarEmbedding(lam)` if "lam" in cond_inputs, + `ClassEmbedding(mode)` if "mode" in cond_inputs. Each input has its own embedder. Source: `previous-code/prev-code-2/layers/embedder.py:78-128`.
-- The NAS uses cond_inputs = ("t", "dt"); the full model uses ("t", "dt", "lam", "mode").
-- Input scaling: `ScalarEmbedding` uses sinusoids with max_period 10000, so raw values in [0, 1] only vary its low-frequency features. Feed t*1000 and dt*1000 (DiT convention) and log(lam) (lam spans orders of magnitude).
+- c = sum of embeddings, each [B, D] with D = embed_dim: `ScalarEmbedding(r)` + `ScalarEmbedding(t)` (always), + `ScalarEmbedding(lam)` if "lam" in cond_inputs, + `ClassEmbedding(mode)` if "mode" in cond_inputs. Each input has its own embedder. Source: `previous-code/prev-code-2/layers/embedder.py:78-128`.
+- The NAS uses cond_inputs = ("r", "t"); the full model uses ("r", "t", "lam", "mode").
+- Input scaling: `ScalarEmbedding` uses sinusoids with max_period 10000, so raw values in [0, 1] only vary its low-frequency features. Feed r*1000 and t*1000 (DiT convention) and log(lam) (lam spans orders of magnitude).
 - Lossless samples have no lam: multiply the lam embedding by (mode == 0) so it is zero in lossless mode. Use a placeholder lam (e.g. 1.0) before the log so no NaN appears.
 - mode convention: 0 lossy, 1 lossless (as in `previous-code/prev-code-1/model/losses.py` `_sample_lam_mode`). `ClassEmbedding(2, D)` has 3 rows; index 2 is a reserved spare slot, unused.
 
@@ -116,20 +120,20 @@ Backbone.forward(x, t, dt, lam=None, mode=None) -> Tensor
 
 ## 6. Search-exposed configuration
 
-Every searchable value reaches the model as a `Backbone` constructor argument; no knob may need a code edit, and nothing is hard-coded to an input size. Encoder and decoder are built with the same arguments (one shared architecture).
+Every searchable value reaches the model as a `Backbone` constructor argument; no knob may need a code edit, and nothing is hard-coded to an input size. The search samples the decoder. The encoder is built with the same arguments except `layer_types = list(reversed(decoder_layer_types))` (mirrored order, separate weights, no sharing); both keep patchify at the start and unpatchify at the end. The adapter (DINOv3 features -> eps) is not part of the search. See `model/training_instructions.md` section 4.
 
 | Knob | Values in the search | Backbone argument | Note |
 |---|---|---|---|
 | patch_size | 8, 16, 32 | `patch_size` | |
 | embed_dim | 384, 512, 768, 1024 | `embed_dim` | |
 | head_dim | 64, 128 | `head_dim` | `num_heads = embed_dim // head_dim`; assert divisible |
-| depth | 4-24, step 2 | `len(layer_types)` | per network |
-| block_0 ... block_23 | "attn", "conv" | `layer_types = genes[:depth]` | one gene per layer; all-attention and all-conv are both allowed |
+| depth | 4-24, step 2 | `len(layer_types)` | same for both networks (the encoder mirrors the decoder) |
+| block_0 ... block_23 | "attn", "conv" | `layer_types = genes[:depth]` | decoder's order; the encoder uses the reverse. One gene per layer; all-attention and all-conv are both allowed |
 | dw_kernel | 3, 5, 7 | `dw_kernel` | unused when no conv blocks |
 | ffn_ratio | 2, 3, 4 | `ffn_ratio` | |
 | ffn_layer | "mlp", "swiglu" | `ffn_layer` | |
 | n_registers | fixed (e.g. 4), not searched | `n_registers` | |
-| cond_inputs | ("t", "dt") in the search | `cond_inputs` | full model: ("t", "dt", "lam", "mode") |
+| cond_inputs | ("r", "t") in the search | `cond_inputs` | full model: ("r", "t", "lam", "mode") |
 
 Required helpers in `backbone.py`:
 
@@ -173,3 +177,4 @@ One piece per turn, in this order, each with its pytest in `tests/model/tuneable
 
 - After piece 8, stop and report; wiring into `Net_arch`, losses, and the Optuna objective are separate tasks.
 - Status (2026-12-08): pieces 1-8b are done and the 40 tests in `tests/model/tuneable` pass. After piece 8 the axial RoPE was replaced by factorised spiral RoPE (section 5; `rope.py` deleted, `spiral_rope.py` added, `rope_max_period_px` default 4096). Rows of the table above that mention `rope.py` describe what piece 1 originally did.
+- Status (2026-12-09): switched to the pMF time convention above (x at 0, e at 1, r <= t) and replaced the `dt` input by the second time `r` in `Conditioner`, `Backbone.forward`, `Encoder/Decoder.pred` and `jump`; the 40 tests pass (latest run after the codec.py docstring update: `logs/2026-12-09_18-14-50_p0_tests.log`).

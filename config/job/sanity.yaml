@@ -1,0 +1,57 @@
+# @package _global_
+# Stage B sanity run of model/training_instructions.md section 3: tuneable codec, small data, 1 GPU.
+# Inherits config/job/train.yaml and overrides only what differs.
+# Run: python trainer.py job=sanity working_dir=<repo> model.tuneable.dino_weights=<path to DINOv3 ViT-S/16 .pth>
+defaults:
+  - train
+  - _self_
+
+name: 'tuneable_sanity'
+# Epoch-based loop: inputs/manifest_sanity.jsonl has 3,842 crops (1.92 per image), ~90% in train, so ~108 steps per
+# epoch at batch 32 (logs/2026-12-09_19-18-49_build_sanity_manifest.log); epochs 0..92 inclusive are ~10,000 steps.
+num_epoch: 92
+data:
+  manifest: 'inputs/manifest_sanity.jsonl'  # 2,000 images sampled (seed 0) from inputs/manifest.jsonl
+train:
+  num_workers: 8
+  batch_size: 32
+  clip_norm: 1.0
+  compile: false  # torch.compile with the losses' forward-mode JVPs is untested
+  bf16: true  # bf16 autocast in Model.run_network; params and RoPE tables stay fp32
+  # [n_epochs, lr, patch]: ~500-step linear warmup (5 epochs) to 1e-4, then constant; rows cover all 93 epochs
+  schedule:
+    - [1, 2.0e-05, 256]
+    - [1, 4.0e-05, 256]
+    - [1, 6.0e-05, 256]
+    - [1, 8.0e-05, 256]
+    - [1, 0.0001, 256]
+    - [88, 0.0001, 256]
+test:
+  interval: 9  # ~970 steps
+  num_workers: 8
+  batch_size: 32
+model:
+  kind: 'tuneable'
+  tuneable:
+    dec_net:  # the encoder is built from this with layer_types reversed
+      in_chans: 3
+      out_chans: 6
+      patch_size: 8
+      embed_dim: 384
+      head_dim: 64
+      layer_types: ['attn', 'attn', 'attn', 'attn', 'conv', 'conv', 'conv', 'conv']
+      dw_kernel: 3
+      ffn_ratio: 4.0
+      ffn_layer: 'mlp'
+      n_registers: 4
+      cond_inputs: ['r', 't', 'lam', 'mode']
+    dino_weights: ???  # local path, required; never downloaded
+    lam: 100.0  # bits per unit of summed squared error; an untuned first guess
+    beta: 0.0001
+    data_proportion: 0.75  # share of r = t samples
+dist:
+  gpus: 0  # one GPU without DDP
+log:
+  wandb_init_conf:
+    name: ${name}
+  chkpt_dir: 'chkpt_sanity'

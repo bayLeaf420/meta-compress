@@ -1,0 +1,35 @@
+import torch
+from omegaconf import OmegaConf
+
+import trainer
+from model.model import rd_loss, rd_terms
+from model.tuneable.losses import tuneable_loss
+from model.tuneable.net import TuneableCodec
+
+DEC = dict(in_chans=3, out_chans=6, patch_size=8, embed_dim=64, head_dim=64, layer_types=["attn", "conv"],
+           dw_kernel=3, ffn_ratio=2.0, ffn_layer="mlp", n_registers=4, cond_inputs=["r", "t", "lam", "mode"])
+
+
+def tuneable_cfg():
+    """Config selecting the tuneable codec, tiny and with a random-weight teacher."""
+    return OmegaConf.create({"model": {"kind": "tuneable", "tuneable": {
+        "dec_net": DEC, "dino_weights": None, "lam": 100.0, "beta": 0.1, "data_proportion": 0.75}}})
+
+
+def test_tuneable_kind_builds_codec_and_its_loss():
+    net, loss_f, terms_f = trainer.build_net(tuneable_cfg())
+    assert isinstance(net, TuneableCodec)
+    assert loss_f is tuneable_loss and terms_f is None
+    assert net.rt["data_proportion"] == 0.75 and net.lam == 100.0
+
+
+def test_tuneable_build_gives_finite_scalar_loss():
+    net, loss_f, _ = trainer.build_net(tuneable_cfg())
+    torch.manual_seed(0)
+    loss = loss_f(net(torch.rand(2, 3, 32, 48)), None)
+    assert loss.dim() == 0 and torch.isfinite(loss)
+
+
+def test_no_model_section_keeps_dmci(monkeypatch):
+    monkeypatch.setattr(trainer, "Net_arch", lambda cfg: "dmci-stub")  # building real DMCI is not needed to test routing
+    assert trainer.build_net(OmegaConf.create({"model": None})) == ("dmci-stub", rd_loss, rd_terms)

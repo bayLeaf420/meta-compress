@@ -1,5 +1,6 @@
 import os
 
+from omegaconf import OmegaConf
 from tqdm import tqdm
 
 from utils.utils import get_logger, is_logging_process
@@ -14,6 +15,14 @@ def lr_for_epoch(schedule, epoch):
     return schedule[-1][1]
 
 
+# No library or reference covers this, because it is this repo's own λ curriculum (low λ first, so the decoder learns to
+# generate from a near-empty latent): the upper end rises log-linearly from hi_start to hi_end over ramp_epochs.
+def lam_range_for_epoch(cur, epoch):
+    """(lo, hi) of the λ draw at `epoch` from {lo, hi_start, hi_end, ramp_epochs}; hi holds at hi_end after the ramp."""
+    frac = min(epoch / cur["ramp_epochs"], 1.0)
+    return cur["lo"], cur["hi_start"] * (cur["hi_end"] / cur["hi_start"]) ** frac
+
+
 def train_model(cfg, model, train_loader, writer):
     logger = get_logger(cfg, os.path.basename(__file__))
     model.net.train()
@@ -24,6 +33,12 @@ def train_model(cfg, model, train_loader, writer):
         group["lr"] = lr
     if writer is not None:
         writer.logging_with_step(lr, model.step, "lr")
+    cur = OmegaConf.select(cfg, "model.lam_curriculum")
+    if cur is not None:  # set TuneableCodec's per-image λ range for this epoch
+        net = model.net.module if hasattr(model.net, "module") else model.net  # unwrap DDP
+        net.lam_range = lam_range_for_epoch(cur, model.epoch)
+        if writer is not None:
+            writer.logging_with_step(net.lam_range[1], model.step, "lam_hi")
 
     if is_logging_process():
         pbar = tqdm(train_loader, postfix=f"loss: {model.log.loss_v:.04f}")
