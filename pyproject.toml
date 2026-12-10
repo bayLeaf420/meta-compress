@@ -68,7 +68,6 @@ explicit = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 log_level = "DEBUG"
-addopts = "--report-log=logs/test_logs/results.jsonl"
 
 [tool.ruff]
 line-length = 127
