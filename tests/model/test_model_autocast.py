@@ -47,4 +47,4 @@ def test_bf16_train_step_gives_finite_loss_and_grads():
     loss.backward()
     assert loss.dtype == torch.float32 and torch.isfinite(loss)
     for part in (model.net.enc, model.net.dec):
-        assert all(p.grad is not None and torch.isfinite(p.grad).all() for p in part.parameters())
+        assert all(p.grad is not None and torch.isfinite(p.grad).all() for p in part.parameters() if p.requires_grad)

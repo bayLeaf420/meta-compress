@@ -7,9 +7,11 @@ from torch.func import jvp
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
 
-def kl_codelength(mu: Tensor, sigma: Tensor, mu_p: float = 0.0, sigma_p: float = 1.0) -> Tensor:
+def kl_codelength(mu: Tensor, sigma: Tensor, mu_p: float | Tensor = 0.0, sigma_p: float | Tensor = 1.0) -> Tensor:
     """Bits per image of KL(N(mu, sigma^2) || N(mu_p, sigma_p^2)), summed over elements (training.typ Codelength)."""
-    prior = Normal(mu.new_tensor(mu_p), mu.new_tensor(sigma_p))
+    # as_tensor keeps the graph of a learnable prior (a Tensor already on mu's device and dtype)
+    prior = Normal(torch.as_tensor(mu_p, dtype=mu.dtype, device=mu.device),
+                   torch.as_tensor(sigma_p, dtype=mu.dtype, device=mu.device))
     kl = kl_divergence(Normal(mu, sigma), prior)  # [B, C, H, W] nats per element
     return kl.flatten(1).sum(1) / math.log(2)  # [B, C, H, W] -> [B] bits
 
@@ -48,6 +50,31 @@ def encoder_distortion(enc, x: Tensor, eps: Tensor, r: Tensor, t: Tensor, noise:
     return (V - v_enc).pow(2).flatten(1).sum(1), mu, sigma, eps_hat  # [B, C, H, W] -> [B]
 
 
+# adapted from encoder_distortion above. Changed: the input is the rollout state with a given tangent (not zeta_r with
+# eps - x); the JVP carries u's mean and std parts separately, so V = a + B * xi is returned as (a, B) (training.typ,
+# A KL codelength on the velocity); no stop-gradient on the tangents, and no distortion is computed.
+def encoder_velocity(enc, state: Tensor, tangent: Tensor, r: Tensor, t: Tensor, lam: Tensor | None = None,
+                     mode: Tensor | None = None) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+    """Return (a, B, mu, sigma), each [B, C, H, W]: V = u - (t - r) du/dr = a + B * xi along the given tangent."""
+
+    def u_parts(state_: Tensor, r_: Tensor):
+        mu, sigma = enc.pred(state_, r_, t, lam, mode)  # 2 x [B, C, H, W]
+        return (mu - state_) / (1 - _col(r_)), sigma / (1 - _col(r_)), mu, sigma  # mean and std of u, then aux
+
+    with sdpa_kernel(SDPBackend.MATH):  # the flash / efficient SDPA kernels have no forward-mode AD
+        (m_u, s_u, mu, sigma), (dm_u, ds_u, _, _) = jvp(u_parts, (state, r), (tangent, torch.ones_like(r))) # type: ignore
+    a = m_u - _col(t - r) * dm_u  # [B, C, H, W] mean of V
+    B = s_u - _col(t - r) * ds_u  # [B, C, H, W] std of V, up to sign
+    return a, B, mu, sigma
+
+
+def velocity_kl(a: Tensor, B: Tensor, x: Tensor, mu_p: float | Tensor = 0.0, sigma_p: float | Tensor = 1.0,
+                delta: float = 1e-5) -> Tensor:
+    """Bits per image of KL(N(a, B^2 + delta^2) || N(mu_p - x, sigma_p^2)) over V (training.typ, velocity KL)."""
+    scale = (B.square() + delta ** 2).sqrt()  # smooth variance floor: finite KL and nonzero grad at B = 0
+    return kl_codelength(a + x, scale, mu_p, sigma_p)  # unit-Jacobian shift V -> V + x moves the prior to N(mu_p, .)
+
+
 # adapted from third_party/pMF/pmf.py:411-431 (u_fn, jax.jvp, V, loss_u). Changed: JAX -> torch.func.jvp; decoder side
 # of training.typ: the input z_t = t eps_hat + (1 - t) x slides with t (tangent (eps_hat - x, 1), r fixed), u is pMF's
 # endpoint form (z_t - x_phi) / t with x_phi the decoder mean, and V = u + (t - r) sg(du/dt); the target eps_hat - x is
@@ -69,8 +96,10 @@ def decoder_distortion(dec, x: Tensor, eps_hat: Tensor, r: Tensor, t: Tensor, la
 
 
 # adapted from model/model.py:15-17 (rd_loss): same (output, target) signature for Model, 'target' unused, per-sample
-# weighting then batch mean. Changed: the terms are TuneableCodec's; the weighting is training.typ's full loss.
+# weighting then batch mean. Changed: the terms are TuneableCodec's; the weighting is training.typ's full loss, times
+# 1 / (1 + lam) per image so that no end of a wide lam range dominates the batch gradient.
 def tuneable_loss(output: dict[str, Tensor], target: Tensor) -> Tensor:
-    """Mean over the batch of codelength + lam * (dec_dist + beta * enc_dist). 'target' is unused."""
+    """Batch mean of (codelength + lam * (dec_dist + beta * enc_dist)) / (1 + lam). 'target' is unused."""
     o = output
-    return (o["codelength"] + o["lam"] * (o["dec_dist"] + o["beta"] * o["enc_dist"])).mean()  # [B] -> scalar
+    per_image = o["codelength"] + o["lam"] * (o["dec_dist"] + o["beta"] * o["enc_dist"])  # [B]
+    return (per_image / (1 + o["lam"])).mean()  # [B] -> scalar; the minimiser at each fixed lam is unchanged

@@ -2,7 +2,8 @@ import pytest
 import torch
 
 from model.tuneable.codec import jump
-from model.tuneable.losses import kl_codelength
+from model.tuneable import net as net_module
+from model.tuneable.losses import encoder_velocity, kl_codelength, velocity_kl
 from model.tuneable.net import TuneableCodec
 
 DEC = dict(in_chans=3, out_chans=6, patch_size=8, embed_dim=64, head_dim=64, layer_types=["attn", "attn", "conv"],
@@ -36,7 +37,7 @@ def test_gradients_reach_encoder_and_decoder(net):
     out = net(torch.rand(2, 3, 32, 48))
     (out["codelength"] + out["lam"] * (out["dec_dist"] + out["beta"] * out["enc_dist"])).sum().backward()
     for part in (net.enc, net.dec):
-        assert all(p.grad is not None for p in part.parameters())
+        assert all(p.grad is not None for p in part.parameters() if p.requires_grad)
 
 
 def test_one_step_shapes_and_no_graph(net):
@@ -64,3 +65,43 @@ def test_one_step_psnr_and_bpp_formulas(net):
     with torch.no_grad():
         mu, sigma = net.enc.pred(x, torch.zeros(2), torch.ones(2), torch.full((2,), 100.0), torch.zeros(2, dtype=torch.long))
     torch.testing.assert_close(out["bpp"], kl_codelength(mu, sigma) / (32 * 48))
+
+
+def test_rollout_chains_n_encoder_steps_from_0_to_1(monkeypatch):
+    calls = []
+
+    def spy(enc, state, tangent, r, t, *args):
+        calls.append((r, t))
+        return encoder_velocity(enc, state, tangent, r, t, *args)
+
+    monkeypatch.setattr(net_module, "encoder_velocity", spy)
+    torch.manual_seed(0)
+    TuneableCodec(DEC, lam=100.0, beta=0.1, n_min=3, n_max=3)(torch.rand(2, 3, 32, 48))
+    assert len(calls) == 3
+    torch.testing.assert_close(calls[0][0], torch.zeros(2))
+    torch.testing.assert_close(calls[-1][1], torch.ones(2))
+    for (_, t_prev), (r, t) in zip(calls, calls[1:]):
+        torch.testing.assert_close(r, t_prev)  # each step starts where the previous one ended
+        assert (r <= t).all()
+
+
+def test_one_step_rollout_codelength_is_the_velocity_kl_from_x(net):
+    x = torch.rand(2, 3, 32, 48)
+    torch.manual_seed(5)
+    out = net(x)
+    torch.manual_seed(5)
+    eps = net.mu_p + net.sigma_p * torch.randn_like(x)  # forward draws eps first
+    lam, mode = torch.full((2,), 100.0), torch.zeros(2, dtype=torch.long)
+    a, B, _, _ = encoder_velocity(net.enc, x, eps - x, torch.zeros(2), torch.ones(2), lam, mode)
+    torch.testing.assert_close(out["codelength"], velocity_kl(a, B, x, net.mu_p, net.sigma_p))
+
+
+def test_multi_step_rollout_trains_encoder_and_decoder():
+    torch.manual_seed(0)
+    net = TuneableCodec(DEC, lam=100.0, beta=0.1, n_min=2, n_max=3)
+    out = net(torch.rand(2, 3, 32, 48))
+    assert all(v.shape == (2,) and torch.isfinite(v).all() for v in out.values())
+    torch.testing.assert_close(out["enc_dist"], torch.zeros(2))
+    (out["codelength"] + out["lam"] * out["dec_dist"]).sum().backward()
+    for part in (net.enc, net.dec):
+        assert all(p.grad is not None for p in part.parameters() if p.requires_grad)

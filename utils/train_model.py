@@ -17,10 +17,12 @@ def lr_for_epoch(schedule, epoch):
 
 # No library or reference covers this, because it is this repo's own λ curriculum (low λ first, so the decoder learns to
 # generate from a near-empty latent): the upper end rises log-linearly from hi_start to hi_end over ramp_epochs.
+# Optional lo_start: the lower end also moves log-linearly, from lo_start to lo (reverse ramp: high λ first).
 def lam_range_for_epoch(cur, epoch):
-    """(lo, hi) of the λ draw at `epoch` from {lo, hi_start, hi_end, ramp_epochs}; hi holds at hi_end after the ramp."""
+    """(lo, hi) of the λ draw at `epoch` from {lo, [lo_start], hi_start, hi_end, ramp_epochs}; both hold after the ramp."""
     frac = min(epoch / cur["ramp_epochs"], 1.0)
-    return cur["lo"], cur["hi_start"] * (cur["hi_end"] / cur["hi_start"]) ** frac
+    lo_start = cur.get("lo_start", cur["lo"])
+    return lo_start * (cur["lo"] / lo_start) ** frac, cur["hi_start"] * (cur["hi_end"] / cur["hi_start"]) ** frac
 
 
 def train_model(cfg, model, train_loader, writer):

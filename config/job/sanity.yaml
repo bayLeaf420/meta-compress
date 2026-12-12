@@ -39,15 +39,18 @@ model:
       patch_size: 8
       embed_dim: 384
       head_dim: 64
-      layer_types: ['attn', 'attn', 'attn', 'attn', 'conv', 'conv', 'conv', 'conv']
+      layer_types: ['attn', 'attn', 'conv']
       dw_kernel: 3
       ffn_ratio: 4.0
       ffn_layer: 'mlp'
       n_registers: 4
       cond_inputs: ['r', 't', 'lam', 'mode']
     lam: 100.0  # bits per unit of summed squared error; an untuned first guess
+    lam_range: [0.1, 1000]
     beta: 0.0001
     data_proportion: 0.75  # share of r = t samples
+    n_min: 1  # encoder rollout steps per batch, n ~ U{n_min..n_max}; memory grows linearly with n
+    n_max: 2
 dist:
   gpus: 0  # one GPU without DDP
 log:

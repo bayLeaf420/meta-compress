@@ -30,6 +30,7 @@ class Backbone(nn.Module):
         n_registers: int,
         cond_inputs: tuple[str, ...],
         rope_max_period_px: float = 4096.0,
+        freq_dim: int = 256,
     ):
         super().__init__()
         assert embed_dim % head_dim == 0
@@ -37,7 +38,7 @@ class Backbone(nn.Module):
         num_heads, ffn = embed_dim // head_dim, ffn_layer_dict[ffn_layer]
         self.patch_size = patch_size
         self.patchify = Patchify(patch_size, in_chans, embed_dim)
-        self.conditioner = Conditioner(embed_dim, cond_inputs)
+        self.conditioner = Conditioner(embed_dim, cond_inputs, freq_dim)  # freq_dim: sinusoid width per scalar
         self.shared_modulation = SharedModulation(embed_dim)
         # Tables cover images up to rope_max_period_px on a side.
         self.rope = SpiralRopeTables(

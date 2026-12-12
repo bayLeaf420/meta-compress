@@ -53,6 +53,8 @@ model:
     lam: 100.0  # one_step eval λ only; training draws λ from the curriculum
     beta: 0.0001
     data_proportion: 0.75  # share of r = t samples
+    n_min: 1  # encoder rollout steps per batch, n ~ U{n_min..n_max}; measure peak memory at n_max before a run
+    n_max: 4
 log:
   wandb_init_conf:
     name: ${name}

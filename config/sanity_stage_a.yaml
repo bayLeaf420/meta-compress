@@ -1,0 +1,37 @@
+# Stage A of model/training_instructions.md section 3: overfit one image with a tiny TuneableCodec on CPU.
+# Read by scripts/sanity_stage_a.py (plain OmegaConf, not a Hydra job); override any key as key=value on the CLI.
+image: 'outputs/eval/ales-krivec-26511.png'  # tiles of this one image are the whole training set
+n: 8  # tiles per step, and fixed tiles in the one-step eval
+size: 64  # tile side in px
+steps: 3000
+lr: 3.0e-4  # peak lr, reached after warmup_steps
+warmup_steps: 50  # linear warmup from lr * 1e-3
+min_lr: 1.0e-5  # cosine floor at the last step
+prior_lr_scale: 0.1  # the learnable prior (mu_p, sigma_p) trains at this fraction of lr
+clip_norm: 1.0  # as train.clip_norm in config/job/sanity.yaml
+seed: 0
+tuneable:  # TuneableCodec kwargs, same shape as model.tuneable in config/job/sanity.yaml
+  dec_net:  # the encoder is built from this with layer_types reversed
+    in_chans: 3
+    out_chans: 6
+    patch_size: 8
+    embed_dim: 384
+    head_dim: 64
+    layer_types: ['attn', 'attn', 'conv']
+    dw_kernel: 3
+    ffn_ratio: 4.0
+    ffn_layer: 'mlp'
+    n_registers: 4
+    cond_inputs: ['r', 't', 'lam', 'mode']
+  lam: 100.0  # one_step eval lam; training draws lam per image log-uniformly on the curriculum's range
+  beta: 0.0001
+  data_proportion: 0.75  # share of r = t samples for the decoder
+  n_min: 1  # encoder rollout steps per step, n ~ U{n_min..n_max}
+  n_max: 2
+recon_lams: [0.1, 1, 10, 100, 1000]  # after training: one-step reconstructions of the eval tiles at these lam
+recon_dir: 'outputs/stage_a'  # grid saved to <recon_dir>/<time training ended>/recon_grid.png
+lam_curriculum:  # utils/train_model.py lam_range_for_epoch, walked per step: range [lo, hi], hi rises log-linearly
+  lo: 0.1
+  hi_start: 1.0  # starts on [0.1, 1]
+  hi_end: 1000.0
+  ramp_epochs: 500  # in steps here; hi holds at hi_end afterwards

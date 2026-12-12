@@ -1,22 +1,26 @@
+import math
+
 import torch
 from torch import Tensor, nn
 
 from model.tuneable.embed import ClassEmbedding, ScalarEmbedding
 
+LAM_MIN, LAM_MAX = 0.1, 1000.0  # log lam on [LAM_MIN, LAM_MAX] maps to [0, 1000], the times' input range
+
 
 # adapted from previous-code/prev-code-1/model/model.py:248-255 (embedders), 320-334 (std 0.02 init), 385-389 (sum).
 # Changed: added a second time embedder (r, alongside t); lam and mode embedders exist only if named in cond_inputs;
-# inputs are fed as r*1000, t*1000 and log(lam) so the max_period-10000 sinusoids vary; the lam embedding is zeroed for lossless samples
+# inputs are fed as r*1000, t*1000 and log(lam) rescaled to the same [0, 1000] so the max_period-10000 sinusoids vary; the lam embedding is zeroed for lossless samples
 # (mode == 1), whose lam is replaced by 1.0 before the log so no NaN appears.
 class Conditioner(nn.Module):
     """Sum of per-input embeddings of the times r, t and, if enabled, lam and mode into one conditioning vector c."""
 
-    def __init__(self, embed_dim: int, cond_inputs: tuple[str, ...]):
+    def __init__(self, embed_dim: int, cond_inputs: tuple[str, ...], freq_dim: int = 256):
         super().__init__()
         assert "lam" not in cond_inputs or "mode" in cond_inputs  # the lossless mask needs mode
-        self.r_embedder = ScalarEmbedding(embed_dim)
-        self.t_embedder = ScalarEmbedding(embed_dim)
-        self.lam_embedder = ScalarEmbedding(embed_dim) if "lam" in cond_inputs else None
+        self.r_embedder = ScalarEmbedding(embed_dim, freq_dim)
+        self.t_embedder = ScalarEmbedding(embed_dim, freq_dim)
+        self.lam_embedder = ScalarEmbedding(embed_dim, freq_dim) if "lam" in cond_inputs else None
         self.mode_embedder = ClassEmbedding(2, embed_dim) if "mode" in cond_inputs else None  # row 2 spare
         self.initialize_weights()
 
@@ -35,7 +39,8 @@ class Conditioner(nn.Module):
         if self.lam_embedder is not None:
             lossy = mode == 0  # [B] bool
             lam = torch.where(lossy, lam, torch.ones_like(lam))  # placeholder 1.0 for lossless samples
-            c = c + self.lam_embedder(lam.log()) * lossy[:, None]  # [B] -> [B, D], zero rows where lossless
+            lam_in = 1000 * (lam.log() - math.log(LAM_MIN)) / (math.log(LAM_MAX) - math.log(LAM_MIN))  # [B] in [0, 1000]
+            c = c + self.lam_embedder(lam_in) * lossy[:, None]  # [B] -> [B, D], zero rows where lossless
         if self.mode_embedder is not None:
             c = c + self.mode_embedder(mode)  # [B] -> [B, D]
         return c

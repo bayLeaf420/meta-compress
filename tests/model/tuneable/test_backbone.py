@@ -15,7 +15,6 @@ def tiny(layer_types: list[str], cond_inputs: tuple[str, ...], ffn_layer: str = 
 @pytest.mark.parametrize("layer_types", LAYERS)
 @pytest.mark.parametrize("ffn_layer", ["mlp", "swiglu"])
 def test_output_shape_non_square(layer_types, ffn_layer):
-    breakpoint()
     x, r, t = torch.rand(2, 3, 32, 48), torch.tensor([0.1, 0.4]), torch.tensor([0.6, 0.4])  # r <= t
     assert tiny(layer_types, ("r", "t"), ffn_layer)(x, r, t).shape == (2, 6, 32, 48)
 
@@ -26,7 +25,7 @@ def test_every_parameter_gets_a_gradient(layer_types):
     r, t = torch.tensor([0.1, 0.4]), torch.tensor([0.6, 0.4])  # r <= t
     out = net(torch.rand(2, 3, 32, 48), r, t, torch.tensor([0.1, 1.0]), torch.tensor([0, 1]))
     out.sum().backward()
-    missing = [n for n, p in net.named_parameters() if p.grad is None]
+    missing = [n for n, p in net.named_parameters() if p.requires_grad and p.grad is None]
     assert missing == []  # an unused parameter would break DDP without find_unused_parameters
 
 
@@ -49,6 +48,5 @@ def test_count_params_by_hand():
     unpatchify = (64 * 96 + 96) + (96 * 6 * 4 * 4 + 6)  # 1x1 proj + IDCT transposed conv
     expected = patchify + conditioner + shared + registers + attn + conv + final + unpatchify
     assert expected == 139078
-    assert count_params(net) == expected
-    net.patchify.dct.requires_grad_(False)  # frozen parameters are not counted
-    assert count_params(net) == expected - (48 * 3 * 4 * 4 + 48)
+    fixed = (48 * 3 * 4 * 4 + 48) + (96 * 6 * 4 * 4 + 6)  # DCT and IDCT bases are frozen, so not counted
+    assert count_params(net) == expected - fixed

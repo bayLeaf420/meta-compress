@@ -1,8 +1,10 @@
+import math
+
 import torch
 from torch import Tensor, nn
 
 from model.tuneable.codec import Decoder, Encoder
-from model.tuneable.losses import decoder_distortion, encoder_distortion, kl_codelength
+from model.tuneable.losses import decoder_distortion, encoder_velocity, kl_codelength, velocity_kl
 from model.tuneable.sampling import sample_rt
 
 
@@ -23,13 +25,31 @@ class TuneableCodec(nn.Module):
         P_std: float = 1.0,
         data_proportion: float = 0.5,
         lam_range: tuple[float, float] | None = None,
+        n_min: int = 1,
+        n_max: int = 1,
     ):
         super().__init__()
         self.dec = Decoder(dec_net)
         self.enc = Encoder({**dec_net, "layer_types": list(reversed(dec_net["layer_types"]))})
-        self.lam, self.beta, self.mu_p, self.sigma_p = lam, beta, mu_p, sigma_p
-        self.lam_range = lam_range  # (lo, hi): forward draws lam per image uniformly on it; None: lam for all; eval: lam
+        self.lam, self.beta = lam, beta
+        self.mu_p = nn.Parameter(torch.tensor(float(mu_p)))  # learnable prior mean, shared by all elements
+        self.log_sigma_p = nn.Parameter(torch.tensor(math.log(sigma_p)))  # learnable prior std, as a log so it stays > 0
+        self.lam_range = lam_range  # (lo, hi): forward draws lam per image log-uniformly on it; None: lam for all; eval: lam
         self.rt = dict(P_mean=P_mean, P_std=P_std, data_proportion=data_proportion)
+        self.n_min, self.n_max = n_min, n_max  # encoder rollout steps per train batch, drawn uniformly in [n_min, n_max]
+        self._compiled: dict = {}  # per-step loss functions set by compile(); empty means eager
+
+    @property
+    def sigma_p(self) -> Tensor:
+        """Prior standard deviation, exp of the learned log."""
+        return self.log_sigma_p.exp()
+
+    def compile(self, *args, **kwargs) -> None:
+        """Compile the per-step functions (each JVP inside its region), not the whole rollout, so n never recompiles."""
+        # jvp over an already-compiled enc.pred / dec.pred is not traced; compiling the functions that call jvp is.
+        # The modules stay uncompiled, so state_dict keys and one_step are unchanged.
+        self._compiled = {"enc": torch.compile(encoder_velocity, *args, **kwargs),
+                          "dec": torch.compile(decoder_distortion, *args, **kwargs)}
 
     def forward(self, x: Tensor) -> dict[str, Tensor]:
         """x [B, 3, H, W] in [0, 1] -> {codelength (bits), dec_dist, enc_dist, lam, beta}, each [B]."""
@@ -38,14 +58,27 @@ class TuneableCodec(nn.Module):
         if self.lam_range is None:
             lam = torch.full((B,), self.lam, device=dev)
         else:
-            lam = torch.empty(B, device=dev).uniform_(*self.lam_range)  # [B] one lam per image
+            lo, hi = self.lam_range
+            lam = lo * (hi / lo) ** torch.rand(B, device=dev)  # [B] one lam per image, log-uniform on [lo, hi]
         mode = torch.zeros(B, dtype=torch.long, device=dev)  # 0 = lossy
-        r_e, t_e, _ = sample_rt(B, device=dev, **self.rt)
-        r_d, t_d, _ = sample_rt(B, device=dev, **self.rt)  # drawn independently of the encoder's pair
-        noise = torch.randn_like(x)
-        enc_dist, mu, sigma, eps_hat = encoder_distortion(self.enc, x, eps, r_e, t_e, noise, lam, mode)
-        dec_dist, _ = decoder_distortion(self.dec, x, eps_hat, r_d, t_d, lam, mode)
-        codelength = kl_codelength(mu, sigma, self.mu_p, self.sigma_p)
+        n = int(torch.randint(self.n_min, self.n_max + 1, ()))  # one step count for the batch, so shapes stay fixed
+        inner = torch.rand(B, n - 1, device=dev).sort(dim=1).values  # [B, n-1] sorted interior times in (0, 1)
+        s = torch.cat([torch.zeros(B, 1, device=dev), inner, torch.ones(B, 1, device=dev)], dim=1)  # [B, n+1] grid
+        state, tangent = x, eps - x  # k = 1 starts at x, tangent along the straight path to eps
+        enc_velocity = self._compiled.get("enc", encoder_velocity)
+        dec_distortion = self._compiled.get("dec", decoder_distortion)
+        codelength = torch.zeros(B, device=dev)
+        dec_dist = torch.zeros(B, device=dev)
+        for k in range(1, n + 1):
+            r, t = s[:, k - 1].contiguous(), s[:, k].contiguous()  # [B] each; contiguous so jvp tangents match under compile
+            a, Bv, mu, sigma = enc_velocity(self.enc, state, tangent, r, t, lam, mode)
+            codelength = codelength + velocity_kl(a, Bv, x, self.mu_p, self.sigma_p)  # [B] bits, summed over steps
+            eps_hat = mu + sigma * torch.randn_like(x)  # [B, C, H, W] fresh noise per step
+            r_d, t_d, _ = sample_rt(B, device=dev, **self.rt)  # fresh decoder times per step
+            dec_dist = dec_dist + dec_distortion(self.dec, x, eps_hat, r_d, t_d, lam, mode)[0]  # [B]
+            tangent = (eps_hat - state) / (1 - r).view(-1, 1, 1, 1)  # rollout direction, constant along this jump
+            state = state + ((t - r) / (1 - r)).view(-1, 1, 1, 1) * (eps_hat - state)  # re-noise r -> t toward eps_hat
+        enc_dist = torch.zeros(B, device=dev)  # dropped: the velocity KL replaces the straight-path JVP loss
         return {
             "codelength": codelength,
             "dec_dist": dec_dist,

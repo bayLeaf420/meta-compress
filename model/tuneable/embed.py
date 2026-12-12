@@ -37,6 +37,7 @@ class Patchify(nn.Module):
         self.patch_size, self.in_chans, self.embed_dim = patch_size, in_chans, embed_dim
         n = patch_size**2 * in_chans
         self.dct = nn.Conv2d(in_chans, n, kernel_size=patch_size, stride=patch_size)
+        self.dct.requires_grad_(False)  # fixed DCT basis: weight and bias stay at their init
         self.proj = nn.Conv2d(n, embed_dim, kernel_size=1)
         self.scale = nn.Parameter(torch.empty(1, n, 1, 1))
         self.norm = norm_layer(embed_dim) if norm_layer else nn.Identity()
@@ -66,6 +67,7 @@ class Unpatchify(nn.Module):
         n = patch_size**2 * out_chans
         self.proj = nn.Conv2d(embed_dim, n, kernel_size=1)
         self.idct = nn.ConvTranspose2d(n, out_chans, kernel_size=patch_size, stride=patch_size)
+        self.idct.requires_grad_(False)  # fixed IDCT basis: weight and bias stay at their init
         self.reset_parameters()
 
     @torch.no_grad()
