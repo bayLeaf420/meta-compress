@@ -19,9 +19,8 @@ previous-code/
 playground/
 
 # markdowns
-AGENTS.md
-PROJECT.md
-README_TEMPLATE.md
+*.md
+!README.md
 
 # just temporary folder...
 temp/
