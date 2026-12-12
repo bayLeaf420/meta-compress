@@ -1,7 +1,7 @@
 # @package _global_
 # Stage B sanity run of model/training_instructions.md section 3: tuneable codec, small data, 1 GPU.
 # Inherits config/job/train.yaml and overrides only what differs.
-# Run: python trainer.py job=sanity working_dir=<repo> model.tuneable.dino_weights=<path to DINOv3 ViT-S/16 .pth>
+# Run: python trainer.py job=sanity working_dir=<repo>
 defaults:
   - train
   - _self_
@@ -45,7 +45,6 @@ model:
       ffn_layer: 'mlp'
       n_registers: 4
       cond_inputs: ['r', 't', 'lam', 'mode']
-    dino_weights: ???  # local path, required; never downloaded
     lam: 100.0  # bits per unit of summed squared error; an untuned first guess
     beta: 0.0001
     data_proportion: 0.75  # share of r = t samples

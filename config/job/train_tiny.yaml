@@ -1,0 +1,108 @@
+# @package _global_
+name: 'dmci_intra'
+working_dir: .
+device: 'cpu'
+random_seed: ~
+num_epoch: 20  # trainer runs epochs 0..num_epoch inclusive -> 401; epoch 400 lands on a checkpoint
+data:
+  root: 'inputs/data'  # manifest paths are relative to this
+  manifest: 'inputs/manifest_tiny.jsonl'
+  test_fraction: 0.5  # of images, not patches
+  split_seed: 0  # fixed, independent of random_seed, so the test set never moves
+  train_dir: 'dataset/meta/train'
+  test_dir: 'dataset/meta/test'
+  file_format: '*.file_extension'
+  use_background_generator: true
+  divide_dataset_per_gpu: true
+train:
+  num_workers: 1  # per GPU: 8 x 24 = 192 of the server's 224 cores; 8 could not keep up
+  batch_size: 2  # per GPU; x8 GPUs = 512 = 32x DCVC's global 16 (profile_batch: GPU saturates ~32-64)
+  lambdas: [10, 2048]  # endpoints, log-spaced over DMCI's 64 qps by get_training_lambdas
+  clip_norm: 0.1
+  compile: false  # torch.compile the net (default mode); false to debug or compare speed
+  max_consecutive_skips: 10  # stop after this many non-finite-grad steps in a row
+  # adapted from DCVC/train_image.py get_training_strategy: [n_epochs, lr, patch]
+  # rows; DCVC uses patch 512 in the last 4 rows, kept at 256 here (PatchDataset).
+  # Warmup + cosine, entered by hand as [n_epochs, lr, patch] rows (lr_for_epoch walks them):
+  # 20 warmup epochs ramping linearly to peak 3e-4, then 20-epoch blocks whose lr is the
+  # cosine 3e-4 -> 1e-6 (over epochs 20..400) evaluated at the block's middle epoch.
+  # Replaces DCVC's step schedule, whose second peak served a 512-patch switch we don't do.
+  schedule:
+    - [1, 1.5e-05, 256]
+    - [1, 3e-05, 256]
+    - [1, 4.5e-05, 256]
+    - [1, 6e-05, 256]
+    - [1, 7.5e-05, 256]
+    - [1, 9e-05, 256]
+    - [1, 0.000105, 256]
+    - [1, 0.00012, 256]
+    - [1, 0.000135, 256]
+    - [1, 0.00015, 256]
+    - [1, 0.000165, 256]
+    - [1, 0.00018, 256]
+    - [1, 0.000195, 256]
+    - [1, 0.00021, 256]
+    - [1, 0.000225, 256]
+    - [1, 0.00024, 256]
+    - [1, 0.000255, 256]
+    - [1, 0.00027, 256]
+    - [1, 0.000285, 256]
+    - [1, 0.0003, 256]
+    - [20, 0.0003, 256]
+    - [20, 0.000296, 256]
+    - [20, 0.000288, 256]
+    - [20, 0.000276, 256]
+    - [20, 0.000261, 256]
+    - [20, 0.000243, 256]
+    - [20, 0.000222, 256]
+    - [20, 0.0002, 256]
+    - [20, 0.000176, 256]
+    - [20, 0.000151, 256]
+    - [20, 0.000127, 256]
+    - [20, 0.000103, 256]
+    - [20, 7.99e-05, 256]
+    - [20, 5.92e-05, 256]
+    - [20, 4.09e-05, 256]
+    - [20, 2.57e-05, 256]
+    - [20, 1.38e-05, 256]
+    - [20, 5.73e-06, 256]
+    - [20, 1.56e-06, 256]
+    - [1, 1e-06, 256]
+  optimizer:
+    mode: 'adamw'
+    adamw:
+      lr: 1.0e-4  # DCVC's initial lr; the schedule overrides it each epoch
+      betas:
+        - 0.9
+        - 0.999
+      weight_decay: 0.01  # torch AdamW default, which DCVC uses
+test:
+  interval: 5  # run the test pass (and best-3 checkpointing) every N epochs; 400 % 5 == 0, so the last epoch is tested
+  num_workers: 1
+  batch_size: 2
+model:
+  ~
+dist:
+  master_addr: 'localhost'
+  master_port: '12355'
+  mode: 'nccl'
+  gpus: -1 # 0 for not using dist, -1 for using all gpus
+  timeout: ~ # seconds for timeout. In nccl mode, set ~ for not using timeout
+log:
+  use_tensorboard: false
+  use_wandb: true
+  wandb_init_conf:
+    name: ${name}
+    entity: ~
+    project: 'metalearn-compress'
+  summary_interval: 200 # interval of step; DCVC prints every 200
+  chkpt_interval: 50 # interval of epoch; 0, 50, ..., 400 -> 9 weight saves (~1.5 GB)
+  chkpt_dir: 'chkpt'
+  keep_best: 3  # weight checkpoints kept for the lowest test losses (<name>_best_epoch<N>.pt)
+load:
+  wandb_load_path: ~
+  network_chkpt_path: ~
+  strict_load: false
+  resume_state_path: ~
+
+

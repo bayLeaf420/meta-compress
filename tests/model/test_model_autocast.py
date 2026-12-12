@@ -11,12 +11,12 @@ DEC = dict(in_chans=3, out_chans=6, patch_size=8, embed_dim=64, head_dim=64, lay
 
 
 def make_model(train_extra: dict) -> Model:
-    """CPU Model around a tiny TuneableCodec (random-weight teacher)."""
+    """CPU Model around a tiny TuneableCodec."""
     torch.manual_seed(0)
     cfg = OmegaConf.create({"device": "cpu", "dist": {"gpus": 0}, "job_logging_cfg": {"version": 1},
                             "train": {"compile": False, "optimizer": {"mode": "adam", "adam": {"lr": 1e-4}},
                                       **train_extra}})
-    return Model(cfg, TuneableCodec(DEC, None, 100.0, 0.1), tuneable_loss)
+    return Model(cfg, TuneableCodec(DEC, 100.0, 0.1), tuneable_loss)
 
 
 def qkv_dtype(model: Model) -> torch.dtype:
@@ -46,5 +46,5 @@ def test_bf16_train_step_gives_finite_loss_and_grads():
     loss = tuneable_loss(model.run_network(torch.rand(2, 3, 32, 48)), None)
     loss.backward()
     assert loss.dtype == torch.float32 and torch.isfinite(loss)
-    for part in (model.net.enc, model.net.dec, model.net.adapter):
+    for part in (model.net.enc, model.net.dec):
         assert all(p.grad is not None and torch.isfinite(p.grad).all() for p in part.parameters())

@@ -11,9 +11,9 @@ DEC = dict(in_chans=3, out_chans=6, patch_size=8, embed_dim=64, head_dim=64, lay
 
 
 def tuneable_cfg():
-    """Config selecting the tuneable codec, tiny and with a random-weight teacher."""
+    """Config selecting the tuneable codec, tiny."""
     return OmegaConf.create({"model": {"kind": "tuneable", "tuneable": {
-        "dec_net": DEC, "dino_weights": None, "lam": 100.0, "beta": 0.1, "data_proportion": 0.75}}})
+        "dec_net": DEC, "lam": 100.0, "beta": 0.1, "data_proportion": 0.75}}})
 
 
 def test_tuneable_kind_builds_codec_and_its_loss():

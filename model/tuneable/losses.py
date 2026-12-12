@@ -26,18 +26,23 @@ JVP_SG = True  # stop-gradient on du/dr and du/dt in V; False also trains throug
 # of training.typ: the input zeta_r = r eps + (1 - r) x slides with r (tangent (eps - x, 1), t fixed), u is the
 # endpoint form (eps_hat - zeta_r) / (1 - r) with eps_hat = mu + sigma * xi, and V = u - (t - r) sg(du/dr); the target
 # eps - x is not detached (it carries the adapter's gradient); no adaptive weight, no auxiliary v-head, no 0.05 clip.
-def encoder_distortion(enc, x: Tensor, eps: Tensor, r: Tensor, t: Tensor, xi: Tensor, lam: Tensor | None = None,
+def encoder_distortion(enc, x: Tensor, eps: Tensor, r: Tensor, t: Tensor, noise: Tensor, lam: Tensor | None = None,
                        mode: Tensor | None = None) -> tuple[Tensor, Tensor, Tensor, Tensor]:
     """Return (per-image ||V_theta - v_enc||^2 [B], mu, sigma, eps_hat), the last three [B, C, H, W] at the primal."""
 
     def u_fn(zeta_r: Tensor, r_: Tensor):
         mu, sigma = enc.pred(zeta_r, r_, t, lam, mode)  # 2 x [B, C, H, W]
-        eps_hat = mu + sigma * xi  # reparameterised endpoint
+        eps_hat = mu + sigma * noise  # reparameterised endpoint
         return (eps_hat - zeta_r) / (1 - _col(r_)), (mu, sigma, eps_hat)
 
     v_enc = eps - x  # [B, C, H, W] target velocity, also the tangent of zeta_r in r
     zeta_r = _col(r) * eps + (1 - _col(r)) * x
-    with sdpa_kernel(SDPBackend.MATH):  # the flash / efficient SDPA kernels have no forward-mode AD
+
+    # the flash / efficient SDPA kernels have no forward-mode AD.
+    # MATH backend does attention with regular matrix ops, materializing the full N by N matrix.
+    # No need to make this train-only, eventually inference will not have the need to compute loss, this is
+    # just to get encoder distortion loss. Test loss does not have encoder distortion loss in it anyways.
+    with sdpa_kernel(SDPBackend.MATH):
         u, du_dr, (mu, sigma, eps_hat) = jvp(u_fn, (zeta_r, r), (v_enc, torch.ones_like(r)), has_aux=True)
     V = u - _col(t - r) * (du_dr.detach() if JVP_SG else du_dr)  # [B, C, H, W]
     return (V - v_enc).pow(2).flatten(1).sum(1), mu, sigma, eps_hat  # [B, C, H, W] -> [B]

@@ -12,9 +12,9 @@ KEYS = {"codelength", "dec_dist", "enc_dist", "lam", "beta"}
 
 @pytest.fixture
 def net() -> TuneableCodec:
-    """Tiny codec with a random-weight teacher (weights=None never downloads)."""
+    """Tiny codec."""
     torch.manual_seed(0)
-    return TuneableCodec(DEC, dino_weights=None, lam=100.0, beta=0.1)
+    return TuneableCodec(DEC, lam=100.0, beta=0.1)
 
 
 def test_encoder_mirrors_decoder_without_sharing(net):
@@ -32,12 +32,11 @@ def test_forward_returns_finite_per_image_terms(net):
     torch.testing.assert_close(out["beta"], torch.full((2,), 0.1))
 
 
-def test_gradients_reach_trainable_parts_not_teacher(net):
+def test_gradients_reach_encoder_and_decoder(net):
     out = net(torch.rand(2, 3, 32, 48))
     (out["codelength"] + out["lam"] * (out["dec_dist"] + out["beta"] * out["enc_dist"])).sum().backward()
-    for part in (net.enc, net.dec, net.adapter):
+    for part in (net.enc, net.dec):
         assert all(p.grad is not None for p in part.parameters())
-    assert all(p.grad is None for p in net.teacher.parameters())
 
 
 def test_one_step_shapes_and_no_graph(net):

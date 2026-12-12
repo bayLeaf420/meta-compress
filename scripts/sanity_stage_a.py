@@ -36,7 +36,7 @@ def main(a: argparse.Namespace) -> None:
     tiles = image_tiles(a.image, a.size)
     x_ev = tiles[torch.linspace(0, len(tiles) - 1, a.n).long()]  # fixed, evenly spaced tiles for the one-step eval
     print(f"{len(tiles)} tiles of {a.size}px from {a.image}")
-    net = TuneableCodec(DEC, a.dino_weights, lam=a.lam, beta=a.beta, data_proportion=0.75)
+    net = TuneableCodec(DEC, lam=a.lam, beta=a.beta, data_proportion=0.75)
     params = [p for p in net.parameters() if p.requires_grad]
     opt = torch.optim.Adam(params, lr=a.lr)
     hist, skipped = [], 0
@@ -68,7 +68,6 @@ def main(a: argparse.Namespace) -> None:
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--image", default="outputs/eval/ales-krivec-26511.png")
-    ap.add_argument("--dino_weights", default=None, help="local DINOv3 ViT-S/16 .pth; default: random weights")
     ap.add_argument("--n", type=int, default=8)
     ap.add_argument("--size", type=int, default=64)
     ap.add_argument("--steps", type=int, default=300)

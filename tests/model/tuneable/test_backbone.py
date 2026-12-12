@@ -15,6 +15,7 @@ def tiny(layer_types: list[str], cond_inputs: tuple[str, ...], ffn_layer: str = 
 @pytest.mark.parametrize("layer_types", LAYERS)
 @pytest.mark.parametrize("ffn_layer", ["mlp", "swiglu"])
 def test_output_shape_non_square(layer_types, ffn_layer):
+    breakpoint()
     x, r, t = torch.rand(2, 3, 32, 48), torch.tensor([0.1, 0.4]), torch.tensor([0.6, 0.4])  # r <= t
     assert tiny(layer_types, ("r", "t"), ffn_layer)(x, r, t).shape == (2, 6, 32, 48)
 

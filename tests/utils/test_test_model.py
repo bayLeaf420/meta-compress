@@ -40,7 +40,7 @@ def loader():
 
 def test_tuneable_net_logs_one_step_psnr_and_bpp():
     torch.manual_seed(0)
-    net, data, w = TuneableCodec(DEC, None, 100.0, 0.1), loader(), RecWriter()
+    net, data, w = TuneableCodec(DEC, 100.0, 0.1), loader(), RecWriter()
     run_test_pass(CFG, StubModel(net, tuneable_loss), data, w)
     assert set(w.logged) == {"test_loss", "test_one_step_psnr", "test_one_step_bpp", "test_rd_area"}
     assert all(step == 7 for _, step in w.logged.values())
@@ -62,7 +62,7 @@ def test_net_without_one_step_logs_only_loss():
 
 def test_tuneable_test_loss_is_minus_rd_area_of_the_lam_sweep():
     torch.manual_seed(0)
-    net, data, w = TuneableCodec(DEC, None, 100.0, 0.1), loader(), RecWriter()
+    net, data, w = TuneableCodec(DEC, 100.0, 0.1), loader(), RecWriter()
     model = StubModel(net, tuneable_loss)
     run_test_pass(CFG, model, data, w)
     pts = [[net.one_step(x, float(lam)) for x, _ in data] for lam in RD_LAMS]  # [L][batches], deterministic rerun

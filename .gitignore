@@ -10,6 +10,7 @@ deepseek_temp/
 .secrets/
 .reports/
 .helpful/
+chkpt/
 
 !outputs/.gitkeep
 

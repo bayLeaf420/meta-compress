@@ -1,7 +1,7 @@
 # @package _global_
 # GPU sanity run: deep tuneable codec on 20,000 Flickr2W images, 8 GPUs, low-λ curriculum first.
 # Inherits config/job/train.yaml (8 GPUs, as the DMCI run; 48 per GPU = 384 global) and overrides only what differs.
-# Run: python trainer.py job=gpu_sanity working_dir=<repo>   (needs HF_TOKEN and the DINOv3 licence accepted)
+# Run: python trainer.py job=gpu_sanity working_dir=<repo>
 defaults:
   - train
   - _self_
@@ -50,7 +50,6 @@ model:
       ffn_layer: 'mlp'
       n_registers: 4
       cond_inputs: ['r', 't', 'lam', 'mode']
-    dino_weights: 'facebook/dinov3-vits16-pretrain-lvd1689m'  # Hugging Face repo id, loaded with transformers
     lam: 100.0  # one_step eval λ only; training draws λ from the curriculum
     beta: 0.0001
     data_proportion: 0.75  # share of r = t samples
