@@ -8,21 +8,38 @@ defaults:
   - _self_
 
 name: 'tuneable_gpu_small'
-# ~44,600 train crops / (48 x 8 = 384 global) is ~116 steps per epoch; epochs 0..100 inclusive are ~11,700 steps.
-num_epoch: 100  # the last epoch lands on chkpt_interval and test.interval, so the final weights are saved and tested
+# ~44,600 train crops / (48 x 8 = 384 global) is ~116 steps per epoch; epochs 0..500 inclusive are ~58,000 steps,
+# ~7.8 h at the measured ~55 s per epoch plus ~10 s per test (overnight).
+num_epoch: 500  # the last epoch lands on chkpt_interval and test.interval, so the final weights are saved and tested
 train:
   batch_size: 48  # per GPU; 64 filled the 80 GB card (attention under the JVP is the math kernel, memory ~ batch x tokens^2)
   bf16: false  # bf16 autocast fails in the backward through the encoder's JVP (dtype mismatch); fp32 instead
-  # [n_epochs, lr, patch]: 5-epoch linear warmup (~580 steps) to 3e-4, then constant, then two decay steps; 101 epochs
+  # [n_epochs, lr, patch]: 20-epoch linear warmup (~2,300 steps) to 1e-4, constant, then two decay steps; 501 epochs
+  # (3e-4 with a 5-epoch warmup made the training loss climb ~10x during warmup: logs/2026-12-14_00-26-09_gpu_small.log on the server)
   schedule:
+    - [1, 5.0e-06, 256]
+    - [1, 1.0e-05, 256]
+    - [1, 1.5e-05, 256]
+    - [1, 2.0e-05, 256]
+    - [1, 2.5e-05, 256]
+    - [1, 3.0e-05, 256]
+    - [1, 3.5e-05, 256]
+    - [1, 4.0e-05, 256]
+    - [1, 4.5e-05, 256]
+    - [1, 5.0e-05, 256]
+    - [1, 5.5e-05, 256]
     - [1, 6.0e-05, 256]
-    - [1, 1.2e-04, 256]
-    - [1, 1.8e-04, 256]
-    - [1, 2.4e-04, 256]
-    - [1, 3.0e-04, 256]
-    - [75, 3.0e-04, 256]
-    - [10, 1.0e-04, 256]
-    - [11, 3.0e-05, 256]
+    - [1, 6.5e-05, 256]
+    - [1, 7.0e-05, 256]
+    - [1, 7.5e-05, 256]
+    - [1, 8.0e-05, 256]
+    - [1, 8.5e-05, 256]
+    - [1, 9.0e-05, 256]
+    - [1, 9.5e-05, 256]
+    - [1, 1.0e-04, 256]
+    - [400, 1.0e-04, 256]
+    - [40, 3.0e-05, 256]
+    - [41, 1.0e-05, 256]
 test:
   interval: 10  # ~1,160 steps
   batch_size: 48  # per GPU
