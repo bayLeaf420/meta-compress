@@ -8,75 +8,52 @@ defaults:
   - _self_
 
 name: 'tuneable_gpu_small'
-# 10,000-image subset (inputs/manifest_flickr2w_10k.jsonl, 22,523 crops; seed-0 shuffle of the 20,000-image manifest).
-# ~22,100 train crops / (8 x 8 = 64 global) is ~345 steps per epoch. Time per epoch unmeasured at n up to 12: probe first.
-num_epoch: 800  # epoch 800 runs at the last row's lr (lr_for_epoch holds it); the last epoch lands on chkpt_interval and test.interval, so the final weights are saved and tested
-data:
-  manifest: 'inputs/manifest_flickr2w_10k.jsonl'
+# Full Flickr2W, inherited from gpu_sanity (inputs/manifest_flickr2w.jsonl, 45,045 crops): ~44,600 train crops /
+# (8 x 96 = 768 global) is ~58 steps per epoch.
+num_epoch: 500  # epoch 500 runs at the last row's lr (lr_for_epoch holds it); the last epoch lands on chkpt_interval and test.interval, so the final weights are saved and tested
 train:
-  # per GPU. Measured (claude_temp/probe_gpu_small.py, 1 H100, eager, n = 100, grad_steps 2): 64 peaked 41.1 GiB,
-  # 1.84 s/step; 128 OOM. grad_steps keeps memory flat in n, so this holds for n <= 12 too
-  batch_size: 64
+  # per GPU. Measured (claude_temp/probe_gpu_small.py, 1 H100, eager, bf16, n = 100, grad_steps 2): 64 / 96 / 128 peaked
+  # 31.1 / 46.6 / 61.8 GiB at 38.1 / 41.4 / 43.0 img/s; 192 OOM. 96 leaves ~33 GiB for DDP and compile for 4 % less speed
+  batch_size: 96
   compile: true  # TuneableCodec.compile: compiles encoder_velocity and decoder_distortion, the modules stay eager
   bf16: true  # autocast; attention runs in fp32 (compute_attention), which fixed the softmax-backward dtype mismatch under the JVP
-  # [n_epochs, lr, patch]: sigmoid warmup 1e-6 -> 2e-5 over 100 epochs, 400 epochs at 2e-5, cosine 2e-5 -> 1e-6 over
-  # 300 epochs; each block's lr is the curve at the block's middle epoch (generated, not hand-entered); rows cover 0..799
-  # (1e-4 peaks gave noisy, rising losses; the loss differentiates the network's own derivatives via the JVP)
+  # [n_epochs, lr, patch]: sigmoid warmup 1e-6 -> 9e-5 over 50 epochs, 250 epochs at 9e-5, cosine 9e-5 -> 5e-6 over
+  # 200 epochs; each block's lr is the curve at the block's middle epoch (claude_temp/gpu_small_schedule_500.py); rows cover 0..499
   schedule:
     # sigmoid warmup, 5-epoch blocks
-    - [5, 1.036294e-06, 256]
-    - [5, 1.141945e-06, 256]
-    - [5, 1.313604e-06, 256]
-    - [5, 1.589943e-06, 256]
-    - [5, 2.028246e-06, 256]
-    - [5, 2.707329e-06, 256]
-    - [5, 3.722171e-06, 256]
-    - [5, 5.159821e-06, 256]
-    - [5, 7.049416e-06, 256]
-    - [5, 9.302619e-06, 256]
-    - [5, 1.169738e-05, 256]
-    - [5, 1.395058e-05, 256]
-    - [5, 1.584018e-05, 256]
-    - [5, 1.727783e-05, 256]
-    - [5, 1.829267e-05, 256]
-    - [5, 1.897175e-05, 256]
-    - [5, 1.941006e-05, 256]
-    - [5, 1.968640e-05, 256]
-    - [5, 1.985806e-05, 256]
-    - [5, 1.996371e-05, 256]
+    - [5, 1.181000e-06, 256]
+    - [5, 2.100266e-06, 256]
+    - [5, 5.020723e-06, 256]
+    - [5, 1.346633e-05, 256]
+    - [5, 3.247216e-05, 256]
+    - [5, 5.852784e-05, 256]
+    - [5, 7.753367e-05, 256]
+    - [5, 8.597928e-05, 256]
+    - [5, 8.889973e-05, 256]
+    - [5, 8.981900e-05, 256]
     # hold
-    - [400, 2.000000e-05, 256]
+    - [250, 9.000000e-05, 256]
     # cosine cooldown, 10-epoch blocks
-    - [10, 1.998698e-05, 256]
-    - [10, 1.988304e-05, 256]
-    - [10, 1.967630e-05, 256]
-    - [10, 1.936901e-05, 256]
-    - [10, 1.896456e-05, 256]
-    - [10, 1.846737e-05, 256]
-    - [10, 1.788289e-05, 256]
-    - [10, 1.721751e-05, 256]
-    - [10, 1.647854e-05, 256]
-    - [10, 1.567407e-05, 256]
-    - [10, 1.481291e-05, 256]
-    - [10, 1.390450e-05, 256]
-    - [10, 1.295878e-05, 256]
-    - [10, 1.198613e-05, 256]
-    - [10, 1.099719e-05, 256]
-    - [10, 1.000281e-05, 256]
-    - [10, 9.013873e-06, 256]
-    - [10, 8.041219e-06, 256]
-    - [10, 7.095504e-06, 256]
-    - [10, 6.187090e-06, 256]
-    - [10, 5.325929e-06, 256]
-    - [10, 4.521456e-06, 256]
-    - [10, 3.782486e-06, 256]
-    - [10, 3.117113e-06, 256]
-    - [10, 2.532630e-06, 256]
-    - [10, 2.035438e-06, 256]
-    - [10, 1.630986e-06, 256]
-    - [10, 1.323705e-06, 256]
-    - [10, 1.116961e-06, 256]
-    - [10, 1.013019e-06, 256]
+    - [10, 8.986899e-05, 256]
+    - [10, 8.882572e-05, 256]
+    - [10, 8.676488e-05, 256]
+    - [10, 8.373721e-05, 256]
+    - [10, 7.981725e-05, 256]
+    - [10, 7.510154e-05, 256]
+    - [10, 6.970619e-05, 256]
+    - [10, 6.376405e-05, 256]
+    - [10, 5.742143e-05, 256]
+    - [10, 5.083451e-05, 256]
+    - [10, 4.416549e-05, 256]
+    - [10, 3.757857e-05, 256]
+    - [10, 3.123595e-05, 256]
+    - [10, 2.529381e-05, 256]
+    - [10, 1.989846e-05, 256]
+    - [10, 1.518275e-05, 256]
+    - [10, 1.126279e-05, 256]
+    - [10, 8.235120e-06, 256]
+    - [10, 6.174278e-06, 256]
+    - [10, 5.131013e-06, 256]
 test:
   interval: 10
   batch_size: 8  # per GPU
@@ -99,7 +76,7 @@ model:
     uniform_rt: true  # decoder (r_d, t_d) drawn U(0, 1) instead of logit-normal (peaked near 0.4)
     data_proportion: 0.15  # share of decoder pairs with r_d = t_d (flow-matching anchor); the rest have r_d < t_d (gpu_sanity had 0.75)
     n_min: 2  # every batch is a rollout of n ~ U{2..12} jumps: no single jump (0, 1), whose rate ignores mu, sigma
-    n_max: 12
+    n_max: 24
     grad_steps: 2  # loss and backprop on 2 random rollout steps (scaled by n / 2); the others run without grad
 log:
   chkpt_dir: 'chkpt_gpu_small'
