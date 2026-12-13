@@ -28,6 +28,7 @@ class TuneableCodec(nn.Module):
         alpha: float = 1.0,
         gamma: float = 1.0,
         grad_steps: int | None = None,
+        min_gap: float = 0.0,
         lam_range: tuple[float, float] | None = None,
         n_min: int = 1,
         n_max: int = 1,
@@ -45,6 +46,9 @@ class TuneableCodec(nn.Module):
         self.alpha, self.gamma = alpha, gamma
         # rollout steps that carry the loss and its graph; the rest run without grad (None: all, full backprop)
         self.grad_steps = grad_steps
+        # floor on the encoder's 1 - r (interior times in (0, 1 - min_gap)) and the decoder's t: the losses scale as
+        # 1 / (1 - r)^2 and 1 / t^2, so near-0 gaps dominate the batch (logs/2026-12-14_*_check_time_spikes.log)
+        self.min_gap = min_gap
         self.n_min, self.n_max = n_min, n_max  # encoder rollout steps per train batch, drawn uniformly in [n_min, n_max]
         self._compiled: dict = {}  # per-step loss functions set by compile(); empty means eager
 
@@ -71,7 +75,7 @@ class TuneableCodec(nn.Module):
             lam = lo * (hi / lo) ** torch.rand(B, device=dev)  # [B] one lam per image, log-uniform on [lo, hi]
         mode = torch.zeros(B, dtype=torch.long, device=dev)  # 0 = lossy
         n = int(torch.randint(self.n_min, self.n_max + 1, ()))  # one step count for the batch, so shapes stay fixed
-        inner = torch.rand(B, n - 1, device=dev).sort(dim=1).values  # [B, n-1] sorted interior times in (0, 1)
+        inner = (1 - self.min_gap) * torch.rand(B, n - 1, device=dev).sort(dim=1).values  # [B, n-1] in (0, 1 - min_gap)
         s = torch.cat([torch.zeros(B, 1, device=dev), inner, torch.ones(B, 1, device=dev)], dim=1)  # [B, n+1] grid
         state, tangent = x, eps - x  # k = 1 starts at x, tangent along the straight path to eps
         enc_velocity = self._compiled.get("enc", encoder_velocity)
@@ -100,6 +104,7 @@ class TuneableCodec(nn.Module):
             codelength = codelength + (1 - self.gamma) * kl_eps + self.gamma * kl_v  # [B] summed over steps
             eps_hat = mu + sigma * torch.randn_like(x)  # [B, C, H, W] fresh noise per step
             r_d, t_d, _ = sample_rt(B, device=dev, **self.rt)  # fresh decoder times per step
+            t_d = t_d.clamp_min(self.min_gap)  # r_d <= t_d still holds; as pMF's 0.05 clip on t
             d, x_phi, v_err = dec_distortion(self.dec, x, eps_hat, r_d, t_d, lam, mode, alpha=self.alpha)  # [B], x_phi, [B]
             dec_dist = dec_dist + d
             kl_eps_sum, kl_v_sum = kl_eps_sum + kl_eps.detach(), kl_v_sum + kl_v.detach()  # [B] bits

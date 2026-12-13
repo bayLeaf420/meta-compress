@@ -73,10 +73,11 @@ model:
       freq_dim: 32  # 20.98 M trainable, of which 5.90 M the (trained) DCT/IDCT at patch 16
     alpha: 0.1  # decoder: plain flow-matching error + 0.1 x the (t - r) du/dt correction
     gamma: 0.1  # rate: Gaussian KL of (mu, sigma) + 0.1 x the velocity-KL correction
-    uniform_rt: true  # decoder (r_d, t_d) drawn U(0, 1) instead of logit-normal (peaked near 0.4)
+    uniform_rt: false  # decoder (r_d, t_d) logit-normal (TuneableCodec P_mean / P_std defaults), as pMF
     data_proportion: 0.15  # share of decoder pairs with r_d = t_d (flow-matching anchor); the rest have r_d < t_d (gpu_sanity had 0.75)
     n_min: 2  # every batch is a rollout of n ~ U{2..12} jumps: no single jump (0, 1), whose rate ignores mu, sigma
     n_max: 24
+    min_gap: 0.05  # encoder 1 - r >= 0.05 and decoder t >= 0.05 (per-step losses scale as 1 / gap^2)
     grad_steps: 2  # loss and backprop on 2 random rollout steps (scaled by n / 2); the others run without grad
 log:
   summary_interval: 10  # ~6 points per 58-step epoch; scalars only, so negligible cost
