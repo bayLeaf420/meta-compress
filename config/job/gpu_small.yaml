@@ -14,9 +14,9 @@ num_epoch: 800  # epoch 800 runs at the last row's lr (lr_for_epoch holds it); t
 data:
   manifest: 'inputs/manifest_flickr2w_10k.jsonl'
 train:
-  # per GPU. Unmeasured estimate: n = 2 at 48 peaked ~61 GB, and the backward keeps every rollout step's graph, so memory
-  # grows ~linearly in n; n = 12 is ~6x n = 2, so 48 / 6 = 8. Probe at n = 12 before launching.
-  batch_size: 8
+  # per GPU. Measured (claude_temp/probe_gpu_small.py, 1 H100, eager, n = 100, grad_steps 2): 64 peaked 41.1 GiB,
+  # 1.84 s/step; 128 OOM. grad_steps keeps memory flat in n, so this holds for n <= 12 too
+  batch_size: 64
   compile: true  # TuneableCodec.compile: compiles encoder_velocity and decoder_distortion, the modules stay eager
   bf16: false  # bf16 autocast fails in the backward through the encoder's JVP (dtype mismatch); fp32 instead
   # [n_epochs, lr, patch]: sigmoid warmup 1e-6 -> 2e-5 over 100 epochs, 400 epochs at 2e-5, cosine 2e-5 -> 1e-6 over
