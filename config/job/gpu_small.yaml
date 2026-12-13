@@ -1,5 +1,5 @@
 # @package _global_
-# Small GPU run: ~0.9 M-parameter tuneable codec on Flickr2W, 8 GPUs, λ ~ log-U(1, 100) throughout.
+# GPU run: ~21 M-parameter tuneable codec on Flickr2W, 8 GPUs, λ ~ log-U(1, 100) throughout.
 # Tests whether λ changes the operating point once the codec cannot memorise one image (the Stage A runs could).
 # Inherits config/job/gpu_sanity.yaml (data, test split, bf16, clip) and overrides only what differs.
 # Run: python trainer.py job=gpu_small working_dir=<repo>
@@ -8,11 +8,16 @@ defaults:
   - _self_
 
 name: 'tuneable_gpu_small'
-# ~44,600 train crops / (48 x 8 = 384 global) is ~116 steps per epoch; epochs 0..800 inclusive are ~93,000 steps,
-# ~14.5 h at the measured ~55 s per epoch plus ~10 s per test.
+# 10,000-image subset (inputs/manifest_flickr2w_10k.jsonl, 22,523 crops; seed-0 shuffle of the 20,000-image manifest).
+# ~22,100 train crops / (8 x 8 = 64 global) is ~345 steps per epoch. Time per epoch unmeasured at n up to 12: probe first.
 num_epoch: 800  # epoch 800 runs at the last row's lr (lr_for_epoch holds it); the last epoch lands on chkpt_interval and test.interval, so the final weights are saved and tested
+data:
+  manifest: 'inputs/manifest_flickr2w_10k.jsonl'
 train:
-  batch_size: 48  # per GPU; 64 filled the 80 GB card (attention under the JVP is the math kernel, memory ~ batch x tokens^2)
+  # per GPU. Unmeasured estimate: n = 2 at 48 peaked ~61 GB, and the backward keeps every rollout step's graph, so memory
+  # grows ~linearly in n; n = 12 is ~6x n = 2, so 48 / 6 = 8. Probe at n = 12 before launching.
+  batch_size: 8
+  compile: true  # TuneableCodec.compile: compiles encoder_velocity and decoder_distortion, the modules stay eager
   bf16: false  # bf16 autocast fails in the backward through the encoder's JVP (dtype mismatch); fp32 instead
   # [n_epochs, lr, patch]: sigmoid warmup 1e-6 -> 2e-5 over 100 epochs, 400 epochs at 2e-5, cosine 2e-5 -> 1e-6 over
   # 300 epochs; each block's lr is the curve at the block's middle epoch (generated, not hand-entered); rows cover 0..799
@@ -73,8 +78,8 @@ train:
     - [10, 1.116961e-06, 256]
     - [10, 1.013019e-06, 256]
 test:
-  interval: 10  # ~1,160 steps
-  batch_size: 48  # per GPU
+  interval: 10
+  batch_size: 8  # per GPU
 model:
   lam_curriculum:  # fixed range: lo, hi_start and hi_end give λ ~ log-U(1, 100) from epoch 0
     lo: 1.0
@@ -83,13 +88,19 @@ model:
     ramp_epochs: 1
   tuneable:
     dec_net:
-      patch_size: 8
-      embed_dim: 96
-      head_dim: 32  # 3 heads; spiral RoPE needs a multiple of 8
-      layer_types: ['attn', 'attn', 'attn', 'attn']
-      ffn_ratio: 2.0
-      freq_dim: 32  # 0.90 M trainable (902,786)
-    n_max: 2
+      patch_size: 16  # 256 px crops -> 16 x 16 = 256 tokens (patch 8: 1,024), so ~16x less attention memory and work
+      embed_dim: 256
+      head_dim: 64  # 4 heads; spiral RoPE needs a multiple of 8
+      layer_types: ['attn', 'attn', 'attn', 'attn', 'attn', 'attn', 'attn', 'attn']  # pure attention, 8 per network
+      ffn_ratio: 4.0
+      freq_dim: 32  # 20.98 M trainable, of which 5.90 M the (trained) DCT/IDCT at patch 16
+    alpha: 0.1  # decoder: plain flow-matching error + 0.1 x the (t - r) du/dt correction
+    gamma: 0.1  # rate: Gaussian KL of (mu, sigma) + 0.1 x the velocity-KL correction
+    uniform_rt: true  # decoder (r_d, t_d) drawn U(0, 1) instead of logit-normal (peaked near 0.4)
+    data_proportion: 0.15  # share of decoder pairs with r_d = t_d (flow-matching anchor); the rest have r_d < t_d (gpu_sanity had 0.75)
+    n_min: 2  # every batch is a rollout of n ~ U{2..12} jumps: no single jump (0, 1), whose rate ignores mu, sigma
+    n_max: 12
+    grad_steps: 2  # loss and backprop on 2 random rollout steps (scaled by n / 2); the others run without grad
 log:
   chkpt_dir: 'chkpt_gpu_small'
   chkpt_interval: 10  # resumable state every 10 epochs

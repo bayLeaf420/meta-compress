@@ -48,5 +48,4 @@ def test_count_params_by_hand():
     unpatchify = (64 * 96 + 96) + (96 * 6 * 4 * 4 + 6)  # 1x1 proj + IDCT transposed conv
     expected = patchify + conditioner + shared + registers + attn + conv + final + unpatchify
     assert expected == 139078
-    fixed = (48 * 3 * 4 * 4 + 48) + (96 * 6 * 4 * 4 + 6)  # DCT and IDCT bases are frozen, so not counted
-    assert count_params(net) == expected - fixed
+    assert count_params(net) == expected  # DCT and IDCT bases are trained (initialised as the transforms)

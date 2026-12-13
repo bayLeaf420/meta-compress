@@ -24,6 +24,10 @@ class TuneableCodec(nn.Module):
         P_mean: float = -0.4,
         P_std: float = 1.0,
         data_proportion: float = 0.5,
+        uniform_rt: bool = False,
+        alpha: float = 1.0,
+        gamma: float = 1.0,
+        grad_steps: int | None = None,
         lam_range: tuple[float, float] | None = None,
         n_min: int = 1,
         n_max: int = 1,
@@ -35,7 +39,12 @@ class TuneableCodec(nn.Module):
         self.mu_p = nn.Parameter(torch.tensor(float(mu_p)))  # learnable prior mean, shared by all elements
         self.log_sigma_p = nn.Parameter(torch.tensor(math.log(sigma_p)))  # learnable prior std, as a log so it stays > 0
         self.lam_range = lam_range  # (lo, hi): forward draws lam per image log-uniformly on it; None: lam for all; eval: lam
-        self.rt = dict(P_mean=P_mean, P_std=P_std, data_proportion=data_proportion)
+        self.rt = dict(P_mean=P_mean, P_std=P_std, data_proportion=data_proportion, uniform=uniform_rt)  # decoder (r, t)
+        # weights on the derivative corrections: decoder (1 - alpha) ||u - v||^2 + alpha ||V - v||^2, rate
+        # (1 - gamma) KL_eps(mu, sigma) + gamma KL_V; 1, 1 is the full velocity loss, 0, 0 the plain Gaussian one
+        self.alpha, self.gamma = alpha, gamma
+        # rollout steps that carry the loss and its graph; the rest run without grad (None: all, full backprop)
+        self.grad_steps = grad_steps
         self.n_min, self.n_max = n_min, n_max  # encoder rollout steps per train batch, drawn uniformly in [n_min, n_max]
         self._compiled: dict = {}  # per-step loss functions set by compile(); empty means eager
 
@@ -69,15 +78,31 @@ class TuneableCodec(nn.Module):
         dec_distortion = self._compiled.get("dec", decoder_distortion)
         codelength = torch.zeros(B, device=dev)
         dec_dist = torch.zeros(B, device=dev)
+        partial = self.grad_steps is not None and self.grad_steps < n
+        # partial: loss on grad_steps random steps, scaled by n / grad_steps to estimate the sum over all n steps;
+        # each enters from a detached state, so no gradient flows through earlier jumps and memory is flat in n
+        chosen = set((torch.randperm(n)[: self.grad_steps] + 1).tolist()) if partial else set(range(1, n + 1))
         for k in range(1, n + 1):
             r, t = s[:, k - 1].contiguous(), s[:, k].contiguous()  # [B] each; contiguous so jvp tangents match under compile
+            if k not in chosen:  # rollout only: no JVP, no loss, no graph
+                with torch.no_grad():
+                    mu, sigma = self.enc.pred(state, r, t, lam, mode)  # 2 x [B, C, H, W]
+                    eps_hat = mu + sigma * torch.randn_like(x)
+                    tangent = (eps_hat - state) / (1 - r).view(-1, 1, 1, 1)
+                    state = state + ((t - r) / (1 - r)).view(-1, 1, 1, 1) * (eps_hat - state)
+                continue
+            if partial:
+                state, tangent = state.detach(), tangent.detach()
             a, Bv, mu, sigma = enc_velocity(self.enc, state, tangent, r, t, lam, mode)
-            codelength = codelength + velocity_kl(a, Bv, x, self.mu_p, self.sigma_p)  # [B] bits, summed over steps
+            kl_eps = kl_codelength(mu, sigma, self.mu_p, self.sigma_p)  # [B] bits of this step's latent, no derivatives
+            kl_v = velocity_kl(a, Bv, x, self.mu_p, self.sigma_p)  # [B] bits of the velocity, with the JVP terms
+            codelength = codelength + (1 - self.gamma) * kl_eps + self.gamma * kl_v  # [B] summed over steps
             eps_hat = mu + sigma * torch.randn_like(x)  # [B, C, H, W] fresh noise per step
             r_d, t_d, _ = sample_rt(B, device=dev, **self.rt)  # fresh decoder times per step
-            dec_dist = dec_dist + dec_distortion(self.dec, x, eps_hat, r_d, t_d, lam, mode)[0]  # [B]
+            dec_dist = dec_dist + dec_distortion(self.dec, x, eps_hat, r_d, t_d, lam, mode, alpha=self.alpha)[0]  # [B]
             tangent = (eps_hat - state) / (1 - r).view(-1, 1, 1, 1)  # rollout direction, constant along this jump
             state = state + ((t - r) / (1 - r)).view(-1, 1, 1, 1) * (eps_hat - state)  # re-noise r -> t toward eps_hat
+        codelength, dec_dist = codelength * (n / len(chosen)), dec_dist * (n / len(chosen))  # [B] each
         enc_dist = torch.zeros(B, device=dev)  # dropped: the velocity KL replaces the straight-path JVP loss
         return {
             "codelength": codelength,

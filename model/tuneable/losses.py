@@ -79,9 +79,11 @@ def velocity_kl(a: Tensor, B: Tensor, x: Tensor, mu_p: float | Tensor = 0.0, sig
 # of training.typ: the input z_t = t eps_hat + (1 - t) x slides with t (tangent (eps_hat - x, 1), r fixed), u is pMF's
 # endpoint form (z_t - x_phi) / t with x_phi the decoder mean, and V = u + (t - r) sg(du/dt); the target eps_hat - x is
 # not detached (it carries the encoder's gradient); no adaptive weight, no auxiliary v-head, no 0.05 clip on t.
+# alpha (not in pMF) weights the derivative correction: (1 - alpha) ||u - v||^2 + alpha ||V - v||^2, i.e. the plain
+# flow-matching error plus alpha times the change the (t - r) du/dt term makes; alpha = 1 is pMF's loss.
 def decoder_distortion(dec, x: Tensor, eps_hat: Tensor, r: Tensor, t: Tensor, lam: Tensor | None = None,
-                       mode: Tensor | None = None) -> tuple[Tensor, Tensor]:
-    """Return (per-image ||V_phi - v_dec||^2 [B], x_phi [B, C, H, W] at the primal)."""
+                       mode: Tensor | None = None, alpha: float = 1.0) -> tuple[Tensor, Tensor]:
+    """Return (per-image (1 - alpha)||u_phi - v_dec||^2 + alpha ||V_phi - v_dec||^2 [B], x_phi [B, C, H, W])."""
 
     def u_fn(z_t: Tensor, t_: Tensor):
         x_phi, _ = dec.pred(z_t, r, t_, lam, mode)  # [B, C, H, W]; the scale b is unused by the MSE kernel
@@ -92,7 +94,9 @@ def decoder_distortion(dec, x: Tensor, eps_hat: Tensor, r: Tensor, t: Tensor, la
     with sdpa_kernel(SDPBackend.MATH):  # the flash / efficient SDPA kernels have no forward-mode AD
         u, du_dt, x_phi = jvp(u_fn, (z_t, t), (v_dec, torch.ones_like(t)), has_aux=True)
     V = u + _col(t - r) * (du_dt.detach() if JVP_SG else du_dt)  # [B, C, H, W]
-    return (V - v_dec).pow(2).flatten(1).sum(1), x_phi  # [B, C, H, W] -> [B]
+    plain = (u - v_dec).pow(2).flatten(1).sum(1)  # [B, C, H, W] -> [B], no derivative term
+    full = (V - v_dec).pow(2).flatten(1).sum(1)  # [B, C, H, W] -> [B]
+    return (1 - alpha) * plain + alpha * full, x_phi
 
 
 # adapted from model/model.py:15-17 (rd_loss): same (output, target) signature for Model, 'target' unused, per-sample
