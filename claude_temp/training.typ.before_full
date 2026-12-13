@@ -1,0 +1,161 @@
+#import "@preview/lovelace:0.3.1": *
+= Training the Encoder and Decoder without using multiple steps
+
+== Forward pass for train step
+
+
+*Inputs:* 
++ Prior distribution $p: RR^(H times W times C) arrow [0, infinity)$
++ Prior distribution's PMF over quantised values $cal(P): S_Q arrow [0, 1]$
++ Quantizer $Q: RR^(d_Q) arrow S_Q subset ZZ^(d_Q)$ \ 
+  \/\/ _(For training, a differentiable proxy to quantisation, with an error added so that the model doesn't overfit to the proxy)_
++ Distortion kernel $K: RR^(H times W times C) times RR^(H times W times C) arrow RR$ \ \/\/ _(MSE or Perceptual loss)_
++ Encoder model $E_theta: RR^(H times W times C) times [0, 1] times [0, 1] times RR arrow RR^(H times W times C)$
++ Image $bold(x) = bold(z)_1 in RR^(H times W times C)$
++ Timesteps $t_"enc" <= r_"enc", t_"dec" <= r_"dec" in [0, 1]$
++ Distortion multiplier $lambda$
++ Decoder model $D_phi: RR^(H times W times C) times [0, 1] times [0, 1] times RR arrow RR^(H times W times C)$
++ Teacher encoder model $tilde(E)_theta: RR^(H times W times C) arrow RR^(tilde(H) times tilde(W) times D)$ (DINOv3 or EMA)
++ Encoder distortion multiplier $beta$
++ Adapter MLP $A: RR^(tilde(H) times tilde(W) times D) arrow RR^(H times W times C)$.
+
+*Outputs:* Loss $cal(L) in RR$
+
+$"sg"(dot)$ is stop-gradient. $(d dot)/(d r)$ and $(d dot)/(d t)$ are total derivatives along the input's interpolation path (one JVP each).
+
+- Encoder Pass
+#pseudocode-list([
+  + $(t, r) arrow.l (t_"enc", r_"enc")$
+  + $bold(epsilon) arrow.l A(tilde(E)_theta (bold(x)))$
+  + $bold(v)_"enc" arrow.l (bold(epsilon) - bold(x))$
+  + $bold(z)_r arrow.l r bold(x) + (1 - r) bold(epsilon)$
+  + $bold(epsilon)_theta arrow.l E_theta (bold(z)_r, t, r, lambda)$
+  + $bold(u)_theta arrow.l frac(1, r) (bold(epsilon)_theta - bold(z)_r)$
+  + $bold(V)_theta arrow.l bold(u)_theta + (r - t) "sg"((d bold(u)_theta) / (d r))$
+  + $cal(L)_("enc_dist") arrow.l norm(bold(V)_theta - bold(v)_"enc")^2$
+  + $hat(bold(epsilon))_theta arrow.l Q(bold(epsilon)_theta)$
+  + $cal(L)_("codelength") arrow.l -log_2 cal(P)(hat(bold(epsilon))_theta)$
+])
+
+- Decoder Pass
+#pseudocode-list([
+  + $(t, r) arrow.l (t_"dec", r_"dec")$
+  + $bold(zeta)_t arrow.l t bold(x) + (1 - t) hat(bold(epsilon))_theta$
+  + $bold(x)_phi arrow.l D_phi (bold(zeta)_t, t, r, lambda)$
+  + $bold(u)_phi arrow.l frac(1, 1 - t) (bold(zeta)_t - bold(x)_phi)$
+  + $bold(v)_"dec" arrow.l (hat(bold(epsilon))_theta - bold(x))$
+  + $bold(V)_phi arrow.l bold(u)_phi - (r - t) "sg"((d bold(u)_phi) / (d t))$
+  + $cal(L)_("dec_dist") arrow.l K(bold(V)_phi, bold(v)_"dec")$
+])
+
+- Loss Computation
+#pseudocode-list([
+  + $cal(L) arrow.l cal(L)_("codelength") + lambda(cal(L)_("dec_dist") + beta cal(L)_("enc_dist"))$
+])
+
+== The loss terms with an MSE kernel
+
+Take $K$ to be the squared error. Name the endpoint errors and the two JVPs
+$ bold(delta)_theta = bold(epsilon)_theta - bold(epsilon), quad bold(e)_phi = bold(x)_phi - bold(x), quad bold(J)_theta = (d bold(u)_theta) / (d r), quad bold(J)_phi = (d bold(u)_phi) / (d t). $
+
+=== Encoder distortion
+
+*Step 1, the input relative to the target.* Since $bold(v)_"enc" = bold(epsilon) - bold(x)$,
+$ bold(z)_r = r bold(x) + (1 - r) bold(epsilon) = bold(epsilon) - r (bold(epsilon) - bold(x)) = bold(epsilon) - r bold(v)_"enc". $
+
+*Step 2, the average velocity.* Substituting step 1 into $bold(u)_theta$,
+$ bold(u)_theta = (bold(epsilon)_theta - bold(z)_r) / r = (bold(epsilon)_theta - bold(epsilon) + r bold(v)_"enc") / r = bold(v)_"enc" + bold(delta)_theta / r. $
+
+*Step 3, the residual.* Using step 2 in $bold(V)_theta$,
+$ bold(V)_theta - bold(v)_"enc" = bold(u)_theta + (r - t) "sg"(bold(J)_theta) - bold(v)_"enc" = bold(delta)_theta / r + (r - t) "sg"(bold(J)_theta). $
+
+*Step 4, the square.* With $norm(bold(a) + bold(b))^2 = norm(bold(a))^2 + 2 chevron.l bold(a), bold(b) chevron.r + norm(bold(b))^2$, $bold(a) = bold(delta)_theta \/ r$ and $bold(b) = (r - t) "sg"(bold(J)_theta)$,
+$ cal(L)_"enc_dist" = underbrace(1 / r^2 norm(bold(delta)_theta)^2, "(i)") + underbrace((2 (r - t)) / r chevron.l bold(delta)_theta\, "sg"(bold(J)_theta) chevron.r, "(ii)") + underbrace((r - t)^2 norm("sg"(bold(J)_theta))^2, "(iii)"). $
+
+*Step 5, the effective target.* $bold(b)$ is a constant under $"sg"$, so the gradient vanishes where $bold(a) = -bold(b)$, i.e. $bold(delta)_theta = -r (r - t) "sg"(bold(J)_theta)$:
+$ bold(epsilon)_theta arrow.r bold(epsilon) - r (r - t) "sg"(bold(J)_theta). $
+
+- *(i)* regresses the encoder's endpoint onto the teacher target $A(tilde(E)_theta (bold(x)))$. It is the whole loss when $r = t$, where the step is flow matching in endpoint form. Its weight $1 \/ r^2$ grows without bound as the input approaches $bold(epsilon)$; pMF clips the divisor at 0.05, which is not adopted here.
+- *(ii)* is the mean-flow correction: by step 5 it shifts the target so that a jump of length $r - t$ follows the average velocity over the interval, not the velocity at its start.
+- *(iii)* carries no gradient and only offsets the reported value.
+
+*The JVP.* Write $bold(u)_theta = bold(N)_theta \/ r$ with $bold(N)_theta = E_theta (bold(z)_r, t, r) - bold(z)_r$ and tangent $bold(tau)_theta = (d bold(z)_r) \/ (d r)$. The quotient rule, then the chain rule on $E_theta$, give
+$ bold(J)_theta = 1 / r (d bold(N)_theta) / (d r) - bold(N)_theta / r^2
+  = 1 / r ((partial E_theta) / (partial bold(z)) bold(tau)_theta + (partial E_theta) / (partial r) - bold(tau)_theta) - bold(u)_theta / r. $
+The first two parts say how the predicted endpoint moves when the input slides along its path and when its time label changes; the last two come from the parameterisation. The tangent is the time derivative of the interpolation, $bold(tau)_theta = bold(x) - bold(epsilon) = -bold(v)_"enc"$. The regression target is linear in $bold(tau)_theta$, so averaged over all pairs through the same $bold(z)_r$ it equals the target under the average velocity at $bold(z)_r$; pMF's predicted velocity would change only the gradient noise.
+
+=== Decoder distortion
+
+*Step 1.* Since $bold(v)_"dec" = hat(bold(epsilon))_theta - bold(x)$,
+$ bold(zeta)_t = t bold(x) + (1 - t) hat(bold(epsilon))_theta = bold(x) + (1 - t) bold(v)_"dec". $
+
+*Step 2.* Substituting step 1 and $bold(x)_phi = bold(x) + bold(e)_phi$ into $bold(u)_phi$,
+$ bold(u)_phi = (bold(zeta)_t - bold(x)_phi) / (1 - t) = ((1 - t) bold(v)_"dec" - bold(e)_phi) / (1 - t) = bold(v)_"dec" - bold(e)_phi / (1 - t). $
+
+*Step 3.* $ bold(V)_phi - bold(v)_"dec" = bold(u)_phi - (r - t) "sg"(bold(J)_phi) - bold(v)_"dec" = -bold(e)_phi / (1 - t) - (r - t) "sg"(bold(J)_phi). $
+
+*Step 4.* With $bold(a) = -bold(e)_phi \/ (1 - t)$ and $bold(b) = -(r - t) "sg"(bold(J)_phi)$, the two minus signs cancel in $chevron.l bold(a), bold(b) chevron.r$:
+$ cal(L)_"dec_dist" = underbrace(1 / (1 - t)^2 norm(bold(e)_phi)^2, "(i)") + underbrace((2 (r - t)) / (1 - t) chevron.l bold(e)_phi\, "sg"(bold(J)_phi) chevron.r, "(ii)") + underbrace((r - t)^2 norm("sg"(bold(J)_phi))^2, "(iii)"). $
+
+*Step 5.* The gradient vanishes at $bold(e)_phi = -(1 - t)(r - t) "sg"(bold(J)_phi)$:
+$ bold(x)_phi arrow.r bold(x) - (1 - t)(r - t) "sg"(bold(J)_phi). $
+
+- *(i)* is the reconstruction MSE between the decoder's endpoint and the image. By step 2, $hat(bold(epsilon))_theta$ enters $bold(u)_phi$ and $bold(v)_"dec"$ identically and cancels, so the quantisation error does not appear. Its weight $1 \/ (1 - t)^2$ grows without bound as the input approaches the image.
+- *(ii)* is the mean-flow correction, shifting the target as in step 5.
+- *(iii)* carries no gradient.
+
+*The JVP.* With $bold(N)_phi = bold(zeta)_t - D_phi (bold(zeta)_t, t, r)$ and $bold(tau)_phi = (d bold(zeta)_t) \/ (d t)$, the quotient rule on $bold(N)_phi \/ (1 - t)$ gives
+$ bold(J)_phi = 1 / (1 - t) (d bold(N)_phi) / (d t) + bold(N)_phi / (1 - t)^2
+  = 1 / (1 - t) (bold(tau)_phi - (partial D_phi) / (partial bold(zeta)) bold(tau)_phi - (partial D_phi) / (partial t)) + bold(u)_phi / (1 - t), $
+with tangent $bold(tau)_phi = bold(x) - hat(bold(epsilon))_theta = -bold(v)_"dec"$.
+
+=== Codelength
+
+$cal(L)_"codelength" = -log_2 cal(P)(hat(bold(epsilon))_theta)$ is the rate. Through the quantisation proxy it pulls $bold(epsilon)_theta$ towards high-probability bins of the prior. The coded quantity is the endpoint implied by the average velocity, $bold(epsilon)_theta = bold(z)_r + r bold(u)_theta$: the conditional mean of $bold(epsilon)$ given $bold(z)_r$ when $t = r$, and the time-0 state reached by the jump when $t = 0$.
+
+=== What trains the encoder and the adapter
+
+- *Encoder:* receives gradient from all three terms: $cal(L)_"enc_dist"$ through $bold(delta)_theta$, $cal(L)_"codelength"$ through $hat(bold(epsilon))_theta$, and $cal(L)_"dec_dist"$ only through the decoder's input $bold(zeta)_t$, since $bold(v)_"dec"$ cancels out of the first term. That last path is scaled by $1 - t$: near $t = 0$ the decoder sees only $hat(bold(epsilon))_theta$, so an uninformative latent costs $norm(bold(e)_phi)^2$ in full. This is what should keep the latent decodable (extrapolation, untested).
+- *Adapter $A$:* its direct gradient comes from $cal(L)_"enc_dist"$, through the $-bold(epsilon)$ inside $bold(delta)_theta$. Because $bold(epsilon)$ also enters the encoder's input $bold(z)_r$, $A$ is reached by $cal(L)_"codelength"$ and $cal(L)_"dec_dist"$ as well, unless $bold(z)_r$ is built from $"sg"(bold(epsilon))$.
+- *Weights:* $lambda$ trades both distortions against the rate. A small $beta$ keeps the teacher alignment weak, so $bold(epsilon)_theta$ can move away from $A(tilde(E)_theta (bold(x)))$ where decoding needs it.
+
+== Gaussian encoder with a KL codelength
+
+The encoder now outputs a mean and a standard deviation for its endpoint. Every loss uses the reparameterised sample in place of $bold(epsilon)_theta$ and $Q(bold(epsilon)_theta)$, and the codelength becomes a KL divergence to the prior $cal(N)(mu_p, sigma_p^2)$, with $mu_p, sigma_p$ shared by all $d = H W C$ elements. Only the encoder pass changes:
+
+#pseudocode-list([
+  + $(t, r) arrow.l (t_"enc", r_"enc")$, #h(0.5em) $bold(epsilon) arrow.l A(tilde(E)_theta (bold(x)))$, #h(0.5em) $bold(v)_"enc" arrow.l bold(epsilon) - bold(x)$, #h(0.5em) $bold(z)_r arrow.l r bold(x) + (1 - r) bold(epsilon)$
+  + $(bold(mu)_theta, bold(sigma)_theta) arrow.l E_theta (bold(z)_r, t, r, lambda)$
+  + $bold(xi) tilde cal(N)(bold(0), bold(I))$, #h(0.5em) $hat(bold(epsilon))_theta arrow.l bold(mu)_theta + bold(sigma)_theta dot.o bold(xi)$
+  + $bold(u)_theta arrow.l frac(1, r) (hat(bold(epsilon))_theta - bold(z)_r)$, #h(0.5em) $bold(V)_theta arrow.l bold(u)_theta + (r - t) "sg"((d bold(u)_theta) / (d r))$, #h(0.5em) $cal(L)_"enc_dist" arrow.l norm(bold(V)_theta - bold(v)_"enc")^2$
+  + $cal(L)_"codelength" arrow.l "KL"(cal(N)(bold(mu)_theta, "diag"(bold(sigma)_theta^2)) parallel cal(N)(mu_p bold(1), sigma_p^2 bold(I)))$
+])
+
+The decoder pass is unchanged and receives the sampled $hat(bold(epsilon))_theta$.
+
+=== Codelength
+
+The KL of two diagonal Gaussians is a sum over elements, so take one element with $q = cal(N)(mu, sigma^2)$ and $p = cal(N)(mu_p, sigma_p^2)$.
+
+*Step 1.* By definition, $"KL"(q parallel p) = EE_q [ln q(epsilon) - ln p(epsilon)]$, with $ln q(epsilon) = -1/2 ln(2 pi sigma^2) - (epsilon - mu)^2 \/ (2 sigma^2)$ and likewise for $p$.
+
+*Step 2.* Under $q$, $EE_q [(epsilon - mu)^2] = sigma^2$ and $EE_q [(epsilon - mu_p)^2] = sigma^2 + (mu - mu_p)^2$ (variance plus squared bias), so
+$ EE_q [ln q] = -1/2 ln(2 pi sigma^2) - 1/2, quad EE_q [ln p] = -1/2 ln(2 pi sigma_p^2) - (sigma^2 + (mu - mu_p)^2) / (2 sigma_p^2). $
+
+*Step 3.* Subtracting, summing over elements and dividing by $ln 2$ for bits,
+$ cal(L)_"codelength" = 1 / (ln 2) sum_(i=1)^d [ln sigma_p / sigma_(theta,i) + (sigma_(theta,i)^2 + (mu_(theta,i) - mu_p)^2) / (2 sigma_p^2) - 1/2]. $
+
+The middle term pulls the means towards $mu_p$. The variance terms are minimised at $sigma_(theta,i) = sigma_p$, so the rate alone pushes every $sigma_(theta,i)$ up to the prior's width: a noisier latent is cheaper to send. The KL is the expected cost of sending a sample of $q$ when $p$ is shared, as in bits-back or relative-entropy coding (from memory); it is not the cost of a quantised symbol.
+
+=== Encoder distortion
+
+Write $bold(m)_theta = bold(mu)_theta - bold(epsilon)$, so the endpoint error is $bold(delta)_theta = bold(m)_theta + bold(sigma)_theta dot.o bold(xi)$. Steps 1–4 of the deterministic case hold unchanged with this $bold(delta)_theta$. Since $bold(xi)$ does not depend on $r$, the JVP splits as $bold(J)_theta = bold(J)_theta^mu + bold(xi) dot.o bold(J)_theta^sigma$, with $bold(J)_theta^mu = (d \/ d r)((bold(mu)_theta - bold(z)_r) \/ r)$ and $bold(J)_theta^sigma = (d \/ d r)(bold(sigma)_theta \/ r)$.
+
+*Step 5, the expectation over $bold(xi)$.* With $EE[bold(xi)] = bold(0)$ and $EE[xi_i xi_j] = delta_(i j)$, every term linear in $bold(xi)$ vanishes and every $xi_i^2$ becomes 1:
+$ EE_bold(xi) [cal(L)_"enc_dist"] = 1 / r^2 (norm(bold(m)_theta)^2 + norm(bold(sigma)_theta)^2) + (2 (r - t)) / r (chevron.l bold(m)_theta, "sg"(bold(J)_theta^mu) chevron.r + chevron.l bold(sigma)_theta, "sg"(bold(J)_theta^sigma) chevron.r) + (r - t)^2 EE_bold(xi) norm("sg"(bold(J)_theta))^2. $
+
+Training uses one sample of $bold(xi)$ per step; the expectation is what that sample estimates. The new $norm(bold(sigma)_theta)^2 \/ r^2$ term pulls the standard deviations towards zero, against the codelength's pull towards $sigma_p$.
+
+=== Decoder distortion
+
+Steps 1–5 of the deterministic case hold unchanged: $hat(bold(epsilon))_theta$ still cancels between $bold(u)_phi$ and $bold(v)_"dec"$. The encoder now reaches $cal(L)_"dec_dist"$ through $bold(zeta)_t = t bold(x) + (1 - t)(bold(mu)_theta + bold(sigma)_theta dot.o bold(xi))$, so a large $bold(sigma)_theta$ hides the latent from the decoder, most strongly near $t = 0$. The balance between the codelength's pull on $bold(sigma)_theta$ and the two distortions' pull, set by $lambda$ and $beta$, is the usual rate–distortion trade-off of a VAE.

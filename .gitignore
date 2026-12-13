@@ -3,7 +3,7 @@ logs/
 dataset/meta/
 outputs/
 wandb/
-claude_temp/
+# claude_temp/
 deepseek_temp/
 .claude/
 .deepseek/

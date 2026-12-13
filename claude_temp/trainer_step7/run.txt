@@ -1,0 +1,117 @@
+[2026-11-27 22:38:13,333][trainer.py][INFO] - Config:
+name: dmci_intra
+working_dir: claude_temp/trainer_step7
+device: cpu
+random_seed: 0
+num_epoch: 0
+data:
+  root: inputs
+  manifest: claude_temp/trainer_step7/manifest.jsonl
+  test_fraction: 0.1
+  split_seed: 0
+  train_dir: dataset/meta/train
+  test_dir: dataset/meta/test
+  file_format: '*.file_extension'
+  use_background_generator: true
+  divide_dataset_per_gpu: true
+train:
+  num_workers: 0
+  batch_size: 2
+  lambdas:
+  - 10
+  - 2048
+  clip_norm: 0.1
+  max_consecutive_skips: 100
+  schedule:
+  - - 45
+    - 0.0002
+    - 256
+  - - 25
+    - 5.0e-05
+    - 256
+  - - 20
+    - 1.0e-05
+    - 256
+  - - 5
+    - 0.0002
+    - 256
+  - - 4
+    - 5.0e-05
+    - 256
+  - - 4
+    - 1.0e-05
+    - 256
+  - - 2
+    - 1.0e-06
+    - 256
+  - - 1
+    - 1.0e-06
+    - 256
+  optimizer:
+    mode: adamw
+    adamw:
+      lr: 0.0001
+      betas:
+      - 0.9
+      - 0.999
+      weight_decay: 0.01
+test:
+  num_workers: 0
+  batch_size: 2
+model: null
+dist:
+  master_addr: localhost
+  master_port: '12355'
+  mode: nccl
+  gpus: 0
+  timeout: null
+log:
+  use_tensorboard: false
+  use_wandb: false
+  wandb_init_conf:
+    name: ${name}
+    entity: null
+    project: metalearn-compress
+  summary_interval: 200
+  chkpt_interval: 10
+  chkpt_dir: claude_temp/trainer_step7/chkpt
+load:
+  wandb_load_path: null
+  network_chkpt_path: null
+  strict_load: false
+  resume_state_path: null
+job_logging_cfg:
+  version: 1
+  formatters:
+    simple:
+      format: '%(message)s'
+    detailed:
+      format: '[%(asctime)s][%(name)s][%(levelname)s] - %(message)s'
+  handlers:
+    console:
+      class: logging.StreamHandler
+      formatter: detailed
+      stream: ext://sys.stdout
+    file:
+      class: logging.FileHandler
+      formatter: detailed
+      filename: trainer.log
+  root:
+    level: INFO
+    handlers:
+    - console
+    - file
+  disable_existing_loggers: false
+
+[2026-11-27 22:38:13,334][trainer.py][INFO] - Set up train process
+[2026-11-27 22:38:13,334][trainer.py][INFO] - BackgroundGenerator is turned off when Distributed running is on
+[2026-11-27 22:38:13,334][trainer.py][INFO] - Making train dataloader...
+[2026-11-27 22:38:13,346][trainer.py][INFO] - Making test dataloader...
+[2026-11-27 22:38:14,011][trainer.py][INFO] - Starting new training run.
+  0%|          | 0/4 [00:00<?, ?it/s, loss: 0.0000]/home/tej/PycharmProjects/metalearn-compress/.venv/lib/python3.12/site-packages/torch/utils/data/dataloader.py:759: UserWarning: 'pin_memory' argument is set as true but no accelerator is found, then device pinned memory won't be used.
+  super().__init__(loader)
+ 25%|██▌       | 1/4 [00:04<00:13,  4.58s/it, loss: 21160756.0000] 50%|█████     | 2/4 [00:08<00:07,  3.96s/it, loss: 7175763.5000]  75%|███████▌  | 3/4 [00:11<00:03,  3.73s/it, loss: 272596.0625] 100%|██████████| 4/4 [00:15<00:00,  3.69s/it, loss: 12238.7148] 100%|██████████| 4/4 [00:15<00:00,  3.80s/it, loss: 12238.7148]
+[2026-11-27 22:38:29,324][model.py][INFO] - Saved network checkpoint to: claude_temp/trainer_step7/chkpt/dmci_intra_4.pt
+[2026-11-27 22:38:29,658][model.py][INFO] - Saved training state to: claude_temp/trainer_step7/chkpt/dmci_intra_4.state
+[2026-11-27 22:38:33,405][test_model.py][INFO] - Test Loss 5099.9680 at (epoch: 1 / step: 4)
+[2026-11-27 22:38:33,405][trainer.py][INFO] - End of Train

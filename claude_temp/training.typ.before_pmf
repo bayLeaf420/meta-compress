@@ -1,0 +1,52 @@
+#import "@preview/lovelace:0.3.1": *
+= Training the Encoder and Decoder without using multiple steps
+
+== Forward pass for train step
+
+
+*Inputs:* 
++ Prior distribution $p: RR^(H times W times C) arrow [0, infinity)$
++ Prior distribution's PMF over quantised values $cal(P): S_Q arrow [0, 1]$
++ Quantizer $Q: RR^(d_Q) arrow S_Q subset ZZ^(d_Q)$ \ 
+  \/\/ _(For training, a differentiable proxy to quantisation, with an error added so that the model doesn't overfit to the proxy)_
++ Distortion kernel $K: RR^(H times W times C) times RR^(H times W times C) arrow RR$ \ \/\/ _(MSE or Perceptual loss)_
++ Encoder model $E_theta: RR^(H times W times C) times [0, 1] times [0, 1] times RR arrow RR^(H times W times C)$
++ Image $bold(x) = bold(z)_1 in RR^(H times W times C)$
++ Timesteps $t_"enc" <= r_"enc", t_"dec" <= r_"dec" in [0, 1]$
++ Distortion multiplier $lambda$
++ Decoder model $D_phi: RR^(H times W times C) times [0, 1] times [0, 1] times RR arrow RR^(H times W times C)$
++ Teacher encoder model $tilde(E)_theta: RR^(H times W times C) arrow RR^(tilde(H) times tilde(W) times D)$ (DINOv3 or EMA)
++ Encoder distortion multiplier $beta$
++ Adapter MLP $A: RR^(tilde(H) times tilde(W) times D) arrow RR^(H times W times C)$.
+
+*Outputs:* Loss $cal(L) in RR$
+
+- Encoder Pass
+#pseudocode-list([
+  + $(t, r) arrow.l (t_"enc", r_"enc")$
+  + $bold(epsilon) arrow.l A(tilde(E)_theta (bold(x)))$
+  + $bold(v)_"enc" arrow.l (bold(epsilon) - bold(x))$
+  + $bold(z)_r arrow.l r bold(x) + (1 - r) bold(epsilon)$
+  + $bold(epsilon)_theta arrow.l E_theta (bold(z)_r, t, r, lambda)$
+  + $bold(u)_theta arrow.l frac(1, r - t) (bold(epsilon)_theta - bold(z)_r)$
+  + $bold(V)_theta arrow.l bold(u)_theta - (r - t) (partial bold(u)_theta) / (partial t)$
+  + $cal(L)_("enc_dist") arrow.l norm(bold(V)_theta - bold(v)_"enc")^2$
+  + $hat(bold(epsilon))_theta arrow.l Q(bold(epsilon)_theta)$
+  + $cal(L)_("codelength") arrow.l -log_2 cal(P)(hat(bold(epsilon))_theta)$
+])
+
+- Decoder Pass
+#pseudocode-list([
+  + $(t, r) arrow.l (t_"dec", r_"dec")$
+  + $bold(zeta)_t arrow.l t bold(x) + (1 - t) hat(bold(epsilon))_theta$
+  + $bold(x)_phi arrow.l D_phi (bold(zeta)_t, t, r, lambda)$
+  + $bold(u)_phi arrow.l frac(1, r - t) (bold(zeta)_t - bold(x)_phi)$
+  + $bold(V)_phi arrow.l bold(u)_phi + (r - t) (partial bold(u)_phi) / (partial r)$
+  + $cal(L)_("dec_dist") arrow.l K(bold(V)_phi, bold(V)_theta)$
+])
+
+- Loss Computation
+#pseudocode-list([
+  + $cal(L) arrow.l cal(L)_("codelength") + lambda(cal(L)_("dec_dist") + beta cal(L)_("enc_dist"))$
+])
+
