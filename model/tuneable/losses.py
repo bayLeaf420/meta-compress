@@ -59,10 +59,12 @@ def encoder_velocity(enc, state: Tensor, tangent: Tensor, r: Tensor, t: Tensor, 
 
     def u_parts(state_: Tensor, r_: Tensor):
         mu, sigma = enc.pred(state_, r_, t, lam, mode)  # 2 x [B, C, H, W]
-        return (mu - state_) / (1 - _col(r_)), sigma / (1 - _col(r_)), mu, sigma  # mean and std of u, then aux
+        # mu, sigma as aux, not outputs: a discarded output tangent gets a ZeroTensor grad, which the compiled
+        # backward writes into with out= ("ZeroTensors are immutable")
+        return ((mu - state_) / (1 - _col(r_)), sigma / (1 - _col(r_))), (mu, sigma)  # (mean, std) of u, aux
 
     with sdpa_kernel(SDPBackend.MATH):  # the flash / efficient SDPA kernels have no forward-mode AD
-        (m_u, s_u, mu, sigma), (dm_u, ds_u, _, _) = jvp(u_parts, (state, r), (tangent, torch.ones_like(r))) # type: ignore
+        (m_u, s_u), (dm_u, ds_u), (mu, sigma) = jvp(u_parts, (state, r), (tangent, torch.ones_like(r)), has_aux=True)
     a = m_u - _col(t - r) * dm_u  # [B, C, H, W] mean of V
     B = s_u - _col(t - r) * ds_u  # [B, C, H, W] std of V, up to sign
     return a, B, mu, sigma
@@ -82,8 +84,8 @@ def velocity_kl(a: Tensor, B: Tensor, x: Tensor, mu_p: float | Tensor = 0.0, sig
 # alpha (not in pMF) weights the derivative correction: (1 - alpha) ||u - v||^2 + alpha ||V - v||^2, i.e. the plain
 # flow-matching error plus alpha times the change the (t - r) du/dt term makes; alpha = 1 is pMF's loss.
 def decoder_distortion(dec, x: Tensor, eps_hat: Tensor, r: Tensor, t: Tensor, lam: Tensor | None = None,
-                       mode: Tensor | None = None, alpha: float = 1.0) -> tuple[Tensor, Tensor]:
-    """Return (per-image (1 - alpha)||u_phi - v_dec||^2 + alpha ||V_phi - v_dec||^2 [B], x_phi [B, C, H, W])."""
+                       mode: Tensor | None = None, alpha: float = 1.0) -> tuple[Tensor, Tensor, Tensor]:
+    """Return (per-image (1 - alpha)||u - v||^2 + alpha ||V - v||^2 [B], x_phi [B, C, H, W], ||V - v||^2 [B])."""
 
     def u_fn(z_t: Tensor, t_: Tensor):
         x_phi, _ = dec.pred(z_t, r, t_, lam, mode)  # [B, C, H, W]; the scale b is unused by the MSE kernel
@@ -96,7 +98,7 @@ def decoder_distortion(dec, x: Tensor, eps_hat: Tensor, r: Tensor, t: Tensor, la
     V = u + _col(t - r) * (du_dt.detach() if JVP_SG else du_dt)  # [B, C, H, W]
     plain = (u - v_dec).pow(2).flatten(1).sum(1)  # [B, C, H, W] -> [B], no derivative term
     full = (V - v_dec).pow(2).flatten(1).sum(1)  # [B, C, H, W] -> [B]
-    return (1 - alpha) * plain + alpha * full, x_phi
+    return (1 - alpha) * plain + alpha * full, x_phi, full
 
 
 # adapted from model/model.py:15-17 (rd_loss): same (output, target) signature for Model, 'target' unused, per-sample
@@ -107,3 +109,8 @@ def tuneable_loss(output: dict[str, Tensor], target: Tensor) -> Tensor:
     o = output
     per_image = o["codelength"] + o["lam"] * (o["dec_dist"] + o["beta"] * o["enc_dist"])  # [B]
     return (per_image / (1 + o["lam"])).mean()  # [B] -> scalar; the minimiser at each fixed lam is unchanged
+
+
+def tuneable_terms(output: dict[str, Tensor]) -> dict[str, Tensor]:
+    """Batch means of TuneableCodec's logging terms (KLs in bpp, decoder PSNRs), for Model's terms_f."""
+    return {k: output[k].mean() for k in ("kl_target_bpp", "kl_velocity_bpp", "x_psnr", "v_psnr")}

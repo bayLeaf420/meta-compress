@@ -18,7 +18,7 @@ from torch.multiprocessing.spawn import spawn
 from dataset.dataloader import DataloaderMode, create_dataloader
 from model.model import Model, rd_loss, rd_terms
 from model.model_arch import Net_arch
-from model.tuneable.losses import tuneable_loss
+from model.tuneable.losses import tuneable_loss, tuneable_terms
 from model.tuneable.net import TuneableCodec
 from utils.test_model import test_model
 from utils.train_model import train_model
@@ -30,7 +30,7 @@ def build_net(cfg):
     """(net, loss_f, terms_f): TuneableCodec if cfg.model.kind == "tuneable", else the DMCI Net_arch."""
     if cfg.model is not None and cfg.model.get("kind") == "tuneable":
         kwargs = OmegaConf.to_container(cfg.model.tuneable, resolve=True)  # plain dict, so dec_net is a dict
-        return TuneableCodec(**kwargs), tuneable_loss, None
+        return TuneableCodec(**kwargs), tuneable_loss, tuneable_terms
     return Net_arch(cfg), rd_loss, rd_terms
 
 

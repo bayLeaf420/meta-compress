@@ -32,6 +32,7 @@ class Model:
         self.cfg = cfg
         self.device = self.cfg.device
         self.net = net_arch.to(self.device)
+        torch.set_float32_matmul_precision("high")  # fp32 matmuls (attention under bf16, fp32 runs) may use TF32 on CUDA
         if self.cfg.train.compile:
             # nn.Module.compile works in place, so state_dict keys stay unprefixed
             # (torch.compile(net) would add "_orig_mod." and break checkpoint loading)

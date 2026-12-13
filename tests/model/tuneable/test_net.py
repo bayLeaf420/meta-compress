@@ -8,7 +8,7 @@ from model.tuneable.net import TuneableCodec
 
 DEC = dict(in_chans=3, out_chans=6, patch_size=8, embed_dim=64, head_dim=64, layer_types=["attn", "attn", "conv"],
            dw_kernel=3, ffn_ratio=2.0, ffn_layer="mlp", n_registers=4, cond_inputs=("r", "t", "lam", "mode"))
-KEYS = {"codelength", "dec_dist", "enc_dist", "lam", "beta"}
+KEYS = {"codelength", "dec_dist", "enc_dist", "lam", "beta", "kl_target_bpp", "kl_velocity_bpp", "x_psnr", "v_psnr"}
 
 
 @pytest.fixture

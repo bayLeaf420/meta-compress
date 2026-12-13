@@ -78,6 +78,7 @@ class TuneableCodec(nn.Module):
         dec_distortion = self._compiled.get("dec", decoder_distortion)
         codelength = torch.zeros(B, device=dev)
         dec_dist = torch.zeros(B, device=dev)
+        kl_eps_sum, kl_v_sum, x_mse, v_mse = (torch.zeros(B, device=dev) for _ in range(4))  # [B] each, logging only
         partial = self.grad_steps is not None and self.grad_steps < n
         # partial: loss on grad_steps random steps, scaled by n / grad_steps to estimate the sum over all n steps;
         # each enters from a detached state, so no gradient flows through earlier jumps and memory is flat in n
@@ -99,10 +100,21 @@ class TuneableCodec(nn.Module):
             codelength = codelength + (1 - self.gamma) * kl_eps + self.gamma * kl_v  # [B] summed over steps
             eps_hat = mu + sigma * torch.randn_like(x)  # [B, C, H, W] fresh noise per step
             r_d, t_d, _ = sample_rt(B, device=dev, **self.rt)  # fresh decoder times per step
-            dec_dist = dec_dist + dec_distortion(self.dec, x, eps_hat, r_d, t_d, lam, mode, alpha=self.alpha)[0]  # [B]
+            d, x_phi, v_err = dec_distortion(self.dec, x, eps_hat, r_d, t_d, lam, mode, alpha=self.alpha)  # [B], x_phi, [B]
+            dec_dist = dec_dist + d
+            kl_eps_sum, kl_v_sum = kl_eps_sum + kl_eps.detach(), kl_v_sum + kl_v.detach()  # [B] bits
+            x_mse = x_mse + (x_phi.detach() - x).pow(2).flatten(1).mean(1)  # [B] per-element MSE of the decoder mean
+            v_mse = v_mse + v_err.detach() / x[0].numel()  # [B] per-element ||V - v||^2
             tangent = (eps_hat - state) / (1 - r).view(-1, 1, 1, 1)  # rollout direction, constant along this jump
             state = state + ((t - r) / (1 - r)).view(-1, 1, 1, 1) * (eps_hat - state)  # re-noise r -> t toward eps_hat
         codelength, dec_dist = codelength * (n / len(chosen)), dec_dist * (n / len(chosen))  # [B] each
+        k, hw = len(chosen), x.shape[-2] * x.shape[-1]
+        terms = {  # [B] each, logging only: KLs in bpp (scaled to all n steps), distortions as PSNR averaged over steps
+            "kl_target_bpp": kl_eps_sum * (n / k) / hw,
+            "kl_velocity_bpp": kl_v_sum * (n / k) / hw,
+            "x_psnr": 10 * torch.log10(k / x_mse),  # decoder mean vs x at the sampled (r, t), not a one-step recon
+            "v_psnr": 10 * torch.log10(k / v_mse),  # velocity space, unbounded values: for trends only
+        }
         enc_dist = torch.zeros(B, device=dev)  # dropped: the velocity KL replaces the straight-path JVP loss
         return {
             "codelength": codelength,
@@ -110,6 +122,7 @@ class TuneableCodec(nn.Module):
             "enc_dist": enc_dist,
             "lam": lam,
             "beta": torch.full((B,), self.beta, device=dev),
+            **terms,
         }
 
     @torch.no_grad()

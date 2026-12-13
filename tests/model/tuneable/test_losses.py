@@ -159,7 +159,7 @@ def open_decoder() -> Decoder:
 
 def test_decoder_distortion_shapes():
     x, eps_hat, _, r, t, lam, mode = enc_inputs()
-    L, x_phi = decoder_distortion(open_decoder(), x, eps_hat, r, t, lam, mode)
+    L, x_phi, _ = decoder_distortion(open_decoder(), x, eps_hat, r, t, lam, mode)
     assert L.shape == (2,)
     assert x_phi.shape == x.shape
 
@@ -167,7 +167,7 @@ def test_decoder_distortion_shapes():
 def test_decoder_distortion_matches_typ_expansion():
     dec = open_decoder()
     x, eps_hat, _, r, t, lam, mode = enc_inputs()
-    L, x_phi = decoder_distortion(dec, x, eps_hat, r, t, lam, mode)
+    L, x_phi, _ = decoder_distortion(dec, x, eps_hat, r, t, lam, mode)
     c = lambda s: s.view(-1, 1, 1, 1)
 
     def u_of(t_):  # u along the path, by direct evaluation

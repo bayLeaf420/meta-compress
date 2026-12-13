@@ -79,5 +79,6 @@ model:
     n_max: 24
     grad_steps: 2  # loss and backprop on 2 random rollout steps (scaled by n / 2); the others run without grad
 log:
+  summary_interval: 10  # ~6 points per 58-step epoch; scalars only, so negligible cost
   chkpt_dir: 'chkpt_gpu_small'
   chkpt_interval: 10  # resumable state every 10 epochs
