@@ -18,7 +18,7 @@ train:
   # 1.84 s/step; 128 OOM. grad_steps keeps memory flat in n, so this holds for n <= 12 too
   batch_size: 64
   compile: true  # TuneableCodec.compile: compiles encoder_velocity and decoder_distortion, the modules stay eager
-  bf16: false  # bf16 autocast fails in the backward through the encoder's JVP (dtype mismatch); fp32 instead
+  bf16: true  # autocast; attention runs in fp32 (compute_attention), which fixed the softmax-backward dtype mismatch under the JVP
   # [n_epochs, lr, patch]: sigmoid warmup 1e-6 -> 2e-5 over 100 epochs, 400 epochs at 2e-5, cosine 2e-5 -> 1e-6 over
   # 300 epochs; each block's lr is the curve at the block's middle epoch (generated, not hand-entered); rows cover 0..799
   # (1e-4 peaks gave noisy, rising losses; the loss differentiates the network's own derivatives via the JVP)

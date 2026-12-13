@@ -1,4 +1,4 @@
-"""Peak memory and step time of gpu_small training steps at a fixed n, for several batch sizes. argv: device n batches..."""
+"""Peak memory and step time of gpu_small training steps at a fixed n, for several batch sizes. argv: device n batches...; bf16 autocast if the config sets train.bf16."""
 import sys
 import time
 import torch
@@ -12,7 +12,8 @@ c = compose("default", overrides=["job=gpu_small", "working_dir=."])
 net = TuneableCodec(**OmegaConf.to_container(c.model.tuneable)).to(dev)
 net.n_min = net.n_max = n
 opt = torch.optim.Adam(net.parameters(), lr=1e-6)
-print(f"n {n}, grad_steps {net.grad_steps}, trainable {sum(p.numel() for p in net.parameters()):,}", flush=True)
+bf16 = bool(c.train.bf16)
+print(f"bf16 {bf16}, n {n}, grad_steps {net.grad_steps}, trainable {sum(p.numel() for p in net.parameters()):,}", flush=True)
 for bs in batches:
     x = torch.rand(bs, 3, 256, 256, device=dev)  # [bs, 3, 256, 256] like the training crops
     try:
@@ -21,7 +22,8 @@ for bs in batches:
         times = []
         for _ in range(3):
             t0 = time.time()
-            out = net(x)
+            with torch.autocast(device_type=torch.device(dev).type, dtype=torch.bfloat16, enabled=bf16):  # as Model
+                out = net(x)
             loss = (out["codelength"] + out["lam"] * out["dec_dist"]).mean()
             opt.zero_grad()
             loss.backward()
