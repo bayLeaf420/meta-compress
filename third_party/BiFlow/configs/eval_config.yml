@@ -1,0 +1,22 @@
+model:
+    name: BiFlow_B_2
+
+    forward_name: iTARFlow_B_2
+
+fid:
+    num_samples: 50000
+    guidance: 0.0 # 0 for with label
+    guidance_diff: 0.0
+    device_batch_size: 60
+    inception_device_batch_size: 400
+    cache_ref: YOUR_CACHE_REF
+
+logging:
+    wandb_project: "YOUR PROJECT" # change to your wandb project
+    wandb_entity: "YOUR ENTITY" # paste your wandb entity here
+    wandb_tags: # use your own tags
+        - YOUR TAGS
+    wandb_notes: "YOUR NOTES" # your wandb notes
+
+just_evaluate: True
+load_from: YOUR_CHECKPOINT_PATH

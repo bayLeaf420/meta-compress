@@ -27,9 +27,9 @@ temp/
 
 # Save third party as is
 # third_party: keep only each subfolder, its .gitkeep and LICENSE
-third_party/*/*
-!third_party/*/.gitkeep
-!third_party/*/LICENSE*
+# third_party/*/*
+# !third_party/*/.gitkeep
+# !third_party/*/LICENSE*
 
 # Byte-compiled / optimized / DLL files
 __pycache__/

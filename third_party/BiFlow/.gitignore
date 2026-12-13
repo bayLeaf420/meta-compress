@@ -1,0 +1,17 @@
+tmp/
+cache/
+
+__pycache__
+
+.nfs*
+data/
+
+log
+results/
+results
+config.sh
+*.json
+
+*.log
+pretrained_models/
+.DS_Store
