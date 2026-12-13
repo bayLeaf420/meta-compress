@@ -35,6 +35,9 @@ class Model:
         if self.cfg.train.compile:
             # nn.Module.compile works in place, so state_dict keys stay unprefixed
             # (torch.compile(net) would add "_orig_mod." and break checkpoint loading)
+            # DDPOptimizer splits compiled graphs at DDP bucket boundaries; a split inside torch.func.jvp hands
+            # functorch TensorWrappers to the sub-compiler, which fails ("Cannot access storage of TensorWrapper")
+            torch._dynamo.config.optimize_ddp = False
             self.net.compile()
         self.rank = rank
         if self.device != "cpu" and self.cfg.dist.gpus != 0:
