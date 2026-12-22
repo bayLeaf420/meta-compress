@@ -3,7 +3,7 @@ import torch
 
 from model.tuneable.codec import jump
 from model.tuneable import net as net_module
-from model.tuneable.losses import encoder_velocity, kl_codelength, velocity_kl
+from model.tuneable.losses import decoder_distortion, encoder_velocity, kl_codelength, velocity_kl
 from model.tuneable.net import TuneableCodec
 
 DEC = dict(in_chans=3, out_chans=6, patch_size=8, embed_dim=64, head_dim=64, layer_types=["attn", "attn", "conv"],
@@ -105,3 +105,38 @@ def test_multi_step_rollout_trains_encoder_and_decoder():
     (out["codelength"] + out["lam"] * out["dec_dist"]).sum().backward()
     for part in (net.enc, net.dec):
         assert all(p.grad is not None for p in part.parameters() if p.requires_grad)
+
+
+def test_rollout_weights_rate_by_one_minus_r_squared_and_decoder_by_t_d_squared(monkeypatch):
+    rs, kl_eps, kl_v, t_ds, ds = [], [], [], [], []
+
+    def spy_enc(enc, state, tangent, r, t, *args):
+        rs.append(r)
+        return encoder_velocity(enc, state, tangent, r, t, *args)
+
+    def spy_kl(*args):
+        kl_eps.append(kl_codelength(*args))
+        return kl_eps[-1]
+
+    def spy_vkl(*args):
+        kl_v.append(velocity_kl(*args))
+        return kl_v[-1]
+
+    def spy_dec(dec, x, y, r_d, t_d, *args, **kwargs):
+        t_ds.append(t_d)
+        out = decoder_distortion(dec, x, y, r_d, t_d, *args, **kwargs)
+        ds.append(out[0])
+        return out
+
+    for name, f in [("encoder_velocity", spy_enc), ("kl_codelength", spy_kl), ("velocity_kl", spy_vkl),
+                    ("decoder_distortion", spy_dec)]:
+        monkeypatch.setattr(net_module, name, f)
+    torch.manual_seed(0)
+    net = TuneableCodec(DEC, lam=100.0, beta=0.1, n_min=3, n_max=3)
+    out = net(torch.rand(2, 3, 32, 48))
+
+    assert len(rs) == 3 and (rs[1] > 0).all()  # steps after the first start at r > 0
+    g = net.gamma
+    rate = sum((1 - r) ** 2 * ((1 - g) * ke + g * kv) for r, ke, kv in zip(rs, kl_eps, kl_v))
+    torch.testing.assert_close(out["codelength"], rate)
+    torch.testing.assert_close(out["dec_dist"], sum(t_d ** 2 * d for t_d, d in zip(t_ds, ds)))

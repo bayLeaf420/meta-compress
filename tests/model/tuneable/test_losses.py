@@ -118,12 +118,14 @@ def test_encoder_velocity_matches_typ_closed_form():
     torch.testing.assert_close(B, k * sigma - g * dsig, rtol=1e-4, atol=1e-5)
 
 
-def test_encoder_velocity_trains_through_the_tangent():
+def test_encoder_velocity_stops_gradient_through_the_tangent():
     x, eps, xi, r, t, lam, mode = enc_inputs()
     tangent = (eps - x).requires_grad_()
-    a, B, _, _ = encoder_velocity(open_encoder(), x, tangent, r, t, lam, mode)
+    state = x.clone().requires_grad_()
+    a, B, _, _ = encoder_velocity(open_encoder(), state, tangent, r, t, lam, mode)
     (a.sum() + B.sum()).backward()
-    assert tangent.grad is not None and tangent.grad[0].abs().sum() > 0  # r < t: no stop-gradient on du/dr
+    assert tangent.grad is None  # case S: du/dr is a constant from a graph-free JVP
+    assert state.grad is not None and state.grad.abs().sum() > 0  # the primal pass still carries the gradient
 
 
 def test_velocity_kl_matches_typ_step_4():

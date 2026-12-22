@@ -132,10 +132,8 @@ class SelfAttention(nn.Module):
         q, k, v = [t.transpose(1, 2) for t in [q, k, v]]
         if rope is not None:
             q, k = self.apply_rope(q, k, rope)
-        # attention in fp32 even under bf16 autocast: the CUDA softmax backward of the math kernel (forced by jvp)
-        # rejects a bf16 saved output with an fp32 grad from the tangent path ("expected input and grad types to match")
-        with torch.autocast(device_type=q.device.type, enabled=False):
-            x = torch.nn.functional.scaled_dot_product_attention(q.float(), k.float(), v.float(), attn_mask=attn_mask)
-        x = x.to(v.dtype)  # [B, head, N, D//head] back to the autocast dtype (no-op in fp32)
+        # no fp32 cast: in case S the jvp runs under no_grad (losses.py), so the math kernel's softmax backward never sees
+        # an fp32 tangent grad, and the primal pass keeps the autocast dtype so flash can be chosen
+        x = torch.nn.functional.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)  # [B, head, N, D//head]
         x = x.transpose(1, 2)
         return x.reshape([B, N, C])

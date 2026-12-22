@@ -17,6 +17,7 @@ chkpt/
 # useful locally only
 previous-code/
 playground/
+learning/
 
 # markdowns
 *.md

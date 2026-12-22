@@ -52,7 +52,7 @@ def encoder_distortion(enc, x: Tensor, eps: Tensor, r: Tensor, t: Tensor, noise:
 
 # adapted from encoder_distortion above. Changed: the input is the rollout state with a given tangent (not zeta_r with
 # eps - x); the JVP carries u's mean and std parts separately, so V = a + B * xi is returned as (a, B) (training.typ,
-# A KL codelength on the velocity); no stop-gradient on the tangents, and no distortion is computed.
+# A KL codelength on the velocity); the tangents are stop-gradient (case S), and no distortion is computed.
 def encoder_velocity(enc, state: Tensor, tangent: Tensor, r: Tensor, t: Tensor, lam: Tensor | None = None,
                      mode: Tensor | None = None) -> tuple[Tensor, Tensor, Tensor, Tensor]:
     """Return (a, B, mu, sigma), each [B, C, H, W]: V = u - (t - r) du/dr = a + B * xi along the given tangent."""
@@ -63,8 +63,11 @@ def encoder_velocity(enc, state: Tensor, tangent: Tensor, r: Tensor, t: Tensor, 
         # backward writes into with out= ("ZeroTensors are immutable")
         return ((mu - state_) / (1 - _col(r_)), sigma / (1 - _col(r_))), (mu, sigma)  # (mean, std) of u, aux
 
-    with sdpa_kernel(SDPBackend.MATH):  # the flash / efficient SDPA kernels have no forward-mode AD
-        (m_u, s_u), (dm_u, ds_u), (mu, sigma) = jvp(u_parts, (state, r), (tangent, torch.ones_like(r)), has_aux=True)
+    # case S, two passes: the tangents are constants, so the JVP runs without a graph on the MATH kernel (the flash /
+    # efficient SDPA kernels have no forward-mode AD), and only the primal pass below keeps a graph, on any kernel
+    with torch.no_grad(), sdpa_kernel(SDPBackend.MATH):
+        _, (dm_u, ds_u), _ = jvp(u_parts, (state, r), (tangent, torch.ones_like(r)), has_aux=True)
+    (m_u, s_u), (mu, sigma) = u_parts(state, r)  # primal with graph, default SDPA kernel selection
     a = m_u - _col(t - r) * dm_u  # [B, C, H, W] mean of V
     B = s_u - _col(t - r) * ds_u  # [B, C, H, W] std of V, up to sign
     return a, B, mu, sigma
@@ -93,9 +96,12 @@ def decoder_distortion(dec, x: Tensor, eps_hat: Tensor, r: Tensor, t: Tensor, la
 
     v_dec = eps_hat - x  # [B, C, H, W] target velocity, also the tangent of z_t in t
     z_t = _col(t) * eps_hat + (1 - _col(t)) * x
-    with sdpa_kernel(SDPBackend.MATH):  # the flash / efficient SDPA kernels have no forward-mode AD
-        u, du_dt, x_phi = jvp(u_fn, (z_t, t), (v_dec, torch.ones_like(t)), has_aux=True)
-    V = u + _col(t - r) * (du_dt.detach() if JVP_SG else du_dt)  # [B, C, H, W]
+    # case S, two passes as in encoder_velocity: the tangent du/dt is a constant from a graph-free JVP on the MATH kernel,
+    # and only the primal pass keeps a graph, on any kernel
+    with torch.no_grad(), sdpa_kernel(SDPBackend.MATH):
+        _, du_dt, _ = jvp(u_fn, (z_t, t), (v_dec, torch.ones_like(t)), has_aux=True)
+    u, x_phi = u_fn(z_t, t)  # primal with graph, default SDPA kernel selection
+    V = u + _col(t - r) * du_dt  # [B, C, H, W]
     plain = (u - v_dec).pow(2).flatten(1).sum(1)  # [B, C, H, W] -> [B], no derivative term
     full = (V - v_dec).pow(2).flatten(1).sum(1)  # [B, C, H, W] -> [B]
     return (1 - alpha) * plain + alpha * full, x_phi, full

@@ -101,12 +101,19 @@ class TuneableCodec(nn.Module):
             a, Bv, mu, sigma = enc_velocity(self.enc, state, tangent, r, t, lam, mode)
             kl_eps = kl_codelength(mu, sigma, self.mu_p, self.sigma_p)  # [B] bits of this step's latent, no derivatives
             kl_v = velocity_kl(a, Bv, x, self.mu_p, self.sigma_p)  # [B] bits of the velocity, with the JVP terms
-            codelength = codelength + (1 - self.gamma) * kl_eps + self.gamma * kl_v  # [B] summed over steps
-            eps_hat = mu + sigma * torch.randn_like(x)  # [B, C, H, W] fresh noise per step
+            # option (d): (1 - r)^2 on the rate, t_d^2 on the decoder (training.typ, the right rescaling); logs unweighted
+            codelength = codelength + (1 - r).square() * ((1 - self.gamma) * kl_eps + self.gamma * kl_v)  # [B] over steps
+            xi = torch.randn_like(x)  # [B, C, H, W] fresh noise per step, shared by eps_hat and y
+            eps_hat = mu + sigma * xi  # rollout endpoint
+            # decoder input y = V_theta + x (training.typ, the rollout loss expanded); option (d): the encoder's gradient
+            # through y is scaled by w = (1 - r)^2, the value of y is unchanged
+            y = a + x + Bv * xi  # [B, C, H, W]
+            w = (1 - r).square().view(-1, 1, 1, 1)
+            y = w * y + (1 - w) * y.detach()
             r_d, t_d, _ = sample_rt(B, device=dev, **self.rt)  # fresh decoder times per step
             t_d = t_d.clamp_min(self.min_gap)  # r_d <= t_d still holds; as pMF's 0.05 clip on t
-            d, x_phi, v_err = dec_distortion(self.dec, x, eps_hat, r_d, t_d, lam, mode, alpha=self.alpha)  # [B], x_phi, [B]
-            dec_dist = dec_dist + d
+            d, x_phi, v_err = dec_distortion(self.dec, x, y, r_d, t_d, lam, mode, alpha=self.alpha)  # [B], x_phi, [B]
+            dec_dist = dec_dist + t_d.square() * d  # [B]
             kl_eps_sum, kl_v_sum = kl_eps_sum + kl_eps.detach(), kl_v_sum + kl_v.detach()  # [B] bits
             x_mse = x_mse + (x_phi.detach() - x).pow(2).flatten(1).mean(1)  # [B] per-element MSE of the decoder mean
             v_mse = v_mse + v_err.detach() / x[0].numel()  # [B] per-element ||V - v||^2
