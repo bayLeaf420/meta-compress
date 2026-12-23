@@ -73,6 +73,20 @@ def encoder_velocity(enc, state: Tensor, tangent: Tensor, r: Tensor, t: Tensor, 
     return a, B, mu, sigma
 
 
+def encoder_velocity_single(enc, state: Tensor, tangent: Tensor, r: Tensor, t: Tensor, lam: Tensor | None = None, mode: Tensor | None = None) -> tuple[Tensor, Tensor]:
+
+    def u_parts(state_: Tensor, r_: Tensor):
+        y = enc.pred(state_, r_, t, lam, mode) # [B, C, H, W]
+        return ((y - state_) / (1.0 - _col(r_))), y
+
+    # Case S
+    with torch.no_grad(), sdpa_kernel(SDPBackend.MATH):
+        _, du, _ = jvp(u_parts, (state, r), (tangent, torch.ones_like(r)), has_aux=True)
+    u, y = u_parts(state ,r)
+    V = u - _col(t - r) * du
+    return V
+
+
 def velocity_kl(a: Tensor, B: Tensor, x: Tensor, mu_p: float | Tensor = 0.0, sigma_p: float | Tensor = 1.0,
                 delta: float = 1e-5) -> Tensor:
     """Bits per image of KL(N(a, B^2 + delta^2) || N(mu_p - x, sigma_p^2)) over V (training.typ, velocity KL)."""

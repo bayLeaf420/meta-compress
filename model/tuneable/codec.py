@@ -25,6 +25,24 @@ class Encoder(nn.Module):
         return mu, F.softplus(b)
 
 
+class MassEncoder(nn.Module):
+    """Endpoint predictor for image -> latent flow along state = r * eps + (1 - r) * x (x at time 0, eps at time 1)"""
+    endpoint_time = 1.0
+
+    def __init__(self, net: dict):
+        super().__init__()
+        # new_net = {
+        #         k: v for k, v in net.items() if k != "out_chans"
+        #         }
+        # new_net["out_chans"] = net["in_chans"]
+        new_net = {**net, "out_chans": net["in_chans"]}
+        self.net = Backbone(**new_net)
+
+    def pred(self, z_t: Tensor, r: Tensor, t: Tensor, lam: Tensor | None, mode: Tensor | None = None) -> Tensor:
+        y = self.net(z_t, r, t, lam, mode)
+        return y
+
+
 class Decoder(nn.Module):
     """Endpoint predictor for the latent -> image flow along z_t = t * eps_hat + (1 - t) * x (x at time 0)."""
 
