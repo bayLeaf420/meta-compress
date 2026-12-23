@@ -4,11 +4,12 @@ import os.path as osp
 from collections import OrderedDict
 
 import torch
-import wandb
 from omegaconf import OmegaConf
+from torch import nn
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.nn.utils import clip_grad_norm_
 
+import wandb
 from utils.utils import get_logger, is_logging_process
 
 
@@ -50,9 +51,9 @@ class Model:
         # init optimizer
         optimizer_mode = self.cfg.train.optimizer.mode
         if optimizer_mode == "adam":
-            self.optimizer = torch.optim.Adam(self.net.parameters(), **(self.cfg.train.optimizer[optimizer_mode]))
+            self.reset_optimizer(torch.optim.Adam, "adam")
         elif optimizer_mode == "adamw":
-            self.optimizer = torch.optim.AdamW(self.net.parameters(), **(self.cfg.train.optimizer[optimizer_mode]))
+            self.reset_optimizer(torch.optim.AdamW, "adamw")
         else:
             raise ValueError(f"{optimizer_mode} optimizer not supported")
 
@@ -67,6 +68,25 @@ class Model:
         # Same on every rank: DDP all-reduces grads before the norm, so all ranks skip together.
         self.log.consecutive_skips = 0
         self.best = []  # (test_loss, path) of kept best checkpoints, lowest first
+
+    def reset_optimizer(self, optimizer, optimizer_mode):
+        raw_net = self.net.module if isinstance(self.net, DDP) else self.net
+        prior_schedule = OmegaConf.select(self.cfg, "train.prior_schedule")
+        prior_params = (
+            list(raw_net.prior_parameters())
+            if prior_schedule is not None and hasattr(raw_net, "prior_parameters")
+            else []
+        )
+        if prior_params:
+            prior_ids = {id(p) for p in prior_params}
+            base_params = [p for p in raw_net.parameters() if id(p) not in prior_ids]
+            param_groups = [
+                {"params": base_params, "name": "base"},
+                {"params": prior_params, "name": "prior"},
+            ]
+        else:
+            param_groups = raw_net.parameters()
+        self.optimizer = optimizer(param_groups, **(self.cfg.train.optimizer[optimizer_mode]))
 
     def optimize_parameters(self, model_input, model_target):
         self.net.train()
@@ -137,7 +157,7 @@ class Model:
             if self.cfg.load.wandb_load_path is not None:
                 self.cfg.load.network_chkpt_path = wandb.restore(
                     self.cfg.load.network_chkpt_path, run_path=self.cfg.load.wandb_load_path
-                    ).name # type: ignore
+                ).name  # type: ignore
             loaded_net = torch.load(self.cfg.load.network_chkpt_path, map_location=torch.device(self.device))
         loaded_clean_net = OrderedDict()  # remove unnecessary 'module.'
         for k, v in loaded_net.items():

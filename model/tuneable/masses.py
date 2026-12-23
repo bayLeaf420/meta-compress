@@ -32,7 +32,7 @@ def codelength_bits(
     # [K, p * p * C] -> [1, K, C, 1, p, 1, p] (to broadcast with z)
     logits = logits.view(K, C, p, p)[None, :, :, None, :, None, :]
     mean = mean.view(K, C, p, p)[None, :, :, None, :, None, :]
-    scale = scale.view(K, C, p, p)[None, :, :, None, :, None, :]
+    scale = F.softplus(scale.view(K, C, p, p)[None, :, :, None, :, None, :])
 
     low = (z - 0.5 - mean) / scale
     high = (z + 0.5 - mean) / scale

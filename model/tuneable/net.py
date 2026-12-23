@@ -52,6 +52,9 @@ class TuneableCodec(nn.Module):
         self.n_min, self.n_max = n_min, n_max  # encoder rollout steps per train batch, drawn uniformly in [n_min, n_max]
         self._compiled: dict = {}  # per-step loss functions set by compile(); empty means eager
 
+    def prior_parameters(self):
+        return [self.mu_p, self.log_sigma_p]
+
     @property
     def sigma_p(self) -> Tensor:
         """Prior standard deviation, exp of the learned log."""
@@ -61,8 +64,10 @@ class TuneableCodec(nn.Module):
         """Compile the per-step functions (each JVP inside its region), not the whole rollout, so n never recompiles."""
         # jvp over an already-compiled enc.pred / dec.pred is not traced; compiling the functions that call jvp is.
         # The modules stay uncompiled, so state_dict keys and one_step are unchanged.
-        self._compiled = {"enc": torch.compile(encoder_velocity, *args, **kwargs),
-                          "dec": torch.compile(decoder_distortion, *args, **kwargs)}
+        self._compiled = {
+            "enc": torch.compile(encoder_velocity, *args, **kwargs),
+            "dec": torch.compile(decoder_distortion, *args, **kwargs),
+        }
 
     def forward(self, x: Tensor) -> dict[str, Tensor]:
         """x [B, 3, H, W] in [0, 1] -> {codelength (bits), dec_dist, enc_dist, lam, beta}, each [B]."""

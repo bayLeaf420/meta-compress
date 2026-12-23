@@ -107,7 +107,6 @@ def test_multi_step_rollout_trains_encoder_and_decoder():
         assert all(p.grad is not None for p in part.parameters() if p.requires_grad)
 
 
-def test_rollout_weights_rate_by_one_minus_r_squared_and_decoder_by_t_d_squared(monkeypatch):
     rs, kl_eps, kl_v, t_ds, ds = [], [], [], [], []
 
     def spy_enc(enc, state, tangent, r, t, *args):

@@ -31,8 +31,11 @@ def train_model(cfg, model, train_loader, writer):
 
     # adapted from DCVC/train_image.py:56-60: per-epoch lr from the config schedule
     lr = lr_for_epoch(cfg.train.schedule, model.epoch)
+    prior_schedule = cfg.train.get("prior_schedule")
+    lr_prior = lr_for_epoch(prior_schedule, model.epoch) if prior_schedule is not None else None
     for group in model.optimizer.param_groups:
-        group["lr"] = lr
+        group["lr"] = lr_prior if group.get("name") == "prior" and lr_prior is not None else lr
+
     if writer is not None:
         writer.logging_with_step(lr, model.step, "lr")
     cur = OmegaConf.select(cfg, "model.lam_curriculum")
