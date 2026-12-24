@@ -1,5 +1,9 @@
 import torch
+from torch import Tensor
 from torch.nn import functional as F
+
+from model.tuneable.prior import LatentPrior
+from model.tuneable.rounding import quantize_latent
 
 
 def codelength_bits(
@@ -45,3 +49,8 @@ def codelength_bits(
     bits = -lnP / torch.log(torch.tensor(2.0, dtype=torch.float32))
 
     return bits.flatten(start_dim=1).sum(1)  # [B, L, D] -> [B,]
+
+
+def mass_codelength(y: Tensor, prior: LatentPrior, patch_size: int, rounding_mode: str, T: float) -> Tensor:
+    rounded_y = quantize_latent(y, rounding_mode, T)
+    return codelength_bits(rounded_y, prior.logits, prior.mean, prior.scale, patch_size)

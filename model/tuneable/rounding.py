@@ -1,7 +1,7 @@
 import math
 
 import torch
-from torch import Tensor
+from torch import Tensor, Value
 
 
 def softround(x: Tensor, T: float) -> Tensor:
@@ -27,3 +27,12 @@ def softround_overfit_penalty(x: Tensor, T: float):
     delta_factor = torch.cos(math.pi * x) / (T * math.pi)
     t_factor = torch.tensor(1.0 / (2.0 * T))
     return t_factor * torch.cosh(-delta_factor).reciprocal().square() / torch.tanh(t_factor)
+
+
+def quantize_latent(y: Tensor, rounding_mode: str, T: float) -> Tensor:
+    if rounding_mode == "soft":
+        return softround(y, T)
+    elif rounding_mode == "hard":
+        return y + (torch.round(y) - y).detach()
+    else:
+        raise ValueError(f"Invalid input: '{rounding_mode}'. Expected 'soft' or 'hard'.")
