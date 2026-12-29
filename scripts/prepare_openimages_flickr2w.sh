@@ -9,6 +9,7 @@ ROOT="${ROOT:-inputs/data}"
 PY="${PYTHON:-python}"
 OI_IMAGES="${OI_IMAGES:-20000}"  # 0 means use every OpenImages V7 validation image
 VAL_IMAGES="${VAL_IMAGES:-800}"
+WORKERS="${WORKERS:-64}"  # HARDWARE.md: at most 64 CPU workers unless load average is near zero
 FLICKR_MANIFEST="inputs/manifest_flickr2w.jsonl"
 TRAIN_MANIFEST="inputs/manifest_openimages_flickr2w_train.jsonl"
 VAL_MANIFEST="inputs/manifest_flickr2w_val800.jsonl"
@@ -51,7 +52,8 @@ if [ "$OI_COUNT" -lt 40000 ]; then
 fi
 
 echo "Building an index of $ROOT (OpenImages: $OI_COUNT files)..."
-"$PY" dataset/build_manifest.py --root "$ROOT" --out "$TMP_MANIFEST"
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
+    "$PY" dataset/build_manifest.py --root "$ROOT" --out "$TMP_MANIFEST" --workers "$WORKERS"
 
 "$PY" - "$TMP_MANIFEST" "$FLICKR_MANIFEST" "$TRAIN_MANIFEST" "$VAL_MANIFEST" "$(basename "$OI_DIR")" \
     "$OI_IMAGES" "$VAL_IMAGES" <<'PY'

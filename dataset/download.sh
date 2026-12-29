@@ -3,7 +3,7 @@
 #
 #   preprocess/download.sh div2k flickr2k clic2020 flicker2w openimages imagenet
 #
-# Needs: aria2 unzip unrar tar, plus awscli (openimages), gdown (flicker2w),
+# Needs: aria2 unzip unrar tar, plus gdown (flicker2w),
 # huggingface_hub[cli] (imagenet, gated: run `hf auth login` first).
 
 set -euo pipefail
@@ -23,8 +23,10 @@ mkdir -p "$ROOT"
 
 cd "$ROOT"
 # Obvious: cd into the ROOT directory in which we will be installing the data.
+ARIA2_CONNECTIONS="${ARIA2_CONNECTIONS:-16}"
+ARIA2_SPLIT="${ARIA2_SPLIT:-16}"
 if command -v aria2c >/dev/null 2>&1; then
-    get() { aria2c -c -x 8 -s 8 "$1"; }   # -c resumes a partial file
+    get() { aria2c -c -x "$ARIA2_CONNECTIONS" -s "$ARIA2_SPLIT" "$1"; }   # -c resumes a partial file
 else
     get() { wget -c --tries=5 "$1"; }     # -c also resumes
 fi
@@ -36,9 +38,9 @@ else
 fi
 # 'aria2c' is a CLI utility for downloading files from HTTP, FTP, SFTP, BitTorrent and Metalink.
 # '-c' continues downloading a partially downloaded file. Used to resume a download started by web browser or another programme.
-# -x == '--max-connection-per-server'=<NUM> here '8' is the maximum number of connections to the server the data is downloaded from.
+# -x == '--max-connection-per-server'=<NUM> here ARIA2_CONNECTIONS is the maximum number of connections per server.
 # multiple connections means parallely download parts. One connection sends a stream of 'packets' => 2 send 2 streams parallely.
-# -s == --split=<N>: Download a file using 'N' connections. If multiple URI (superset of URL) are given use first N. Here 8.
+# -s == --split=<N>: Download a file using 'N' connections. If multiple URI (superset of URL) are given use first N. Here ARIA2_SPLIT.
 # "$1" is equivalent to the first command line argument. Here '$1' has to be a URL which aria2c will use for downloading.
 
 div2k() {  # 800 images, 3.3 GB
@@ -73,11 +75,7 @@ flicker2w() {  # 20745 images, 4.8 GB; Google Drive throttles this one
 }
 
 openimages() {  # Open Images V7 validation: 41620 images, 12 GB
-    aws s3 --no-sign-request cp s3://open-images-dataset/tar/validation.tar.gz .
-    # s3 is CLI to download from AWS server.
-    # 'cp' basically copy from one dir to another.
-    # --no-sign-request is an option passed to cp letting us not sign in (I think).
-    # aws s3 cp filename . copies 'filename' to CWD.
+    get https://open-images-dataset.s3.amazonaws.com/tar/validation.tar.gz
     mkdir -p openimages-val
     # make directory to extract openimages.
     tar xzf validation.tar.gz -C openimages-val
