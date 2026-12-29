@@ -2,6 +2,7 @@ import math
 
 import torch
 from torch import Tensor, nn
+from torch.utils.checkpoint import checkpoint
 
 from model.tuneable.codec import Decoder, Encoder, MassEncoder
 from model.tuneable.prior import LatentPrior
@@ -15,6 +16,18 @@ from model.tuneable.losses import (
 from model.tuneable.masses import mass_codelength, rounding_regularizer
 from model.tuneable.rounding import quantize_latent
 from model.tuneable.sampling import sample_rt
+
+
+def _checkpointed_encoder_velocity(enc, state, tangent, r, t, lam, mode):
+    return checkpoint(encoder_velocity, enc, state, tangent, r, t, lam, mode, use_reentrant=False)
+
+
+def _checkpointed_encoder_velocity_single(enc, state, tangent, r, t, lam, mode):
+    return checkpoint(encoder_velocity_single, enc, state, tangent, r, t, lam, mode, use_reentrant=False)
+
+
+def _checkpointed_decoder_distortion(dec, x, y, r, t, lam, mode, alpha):
+    return checkpoint(decoder_distortion, dec, x, y, r, t, lam, mode, alpha, use_reentrant=False)
 
 
 # No library or reference covers this, because it only joins this repo's pieces as training_instructions.md section 2
@@ -45,6 +58,7 @@ class TuneableCodec(nn.Module):
         prior_K: int = 1,
         rounding_mode: str = "soft",
         temperature: float = 1.0,
+        checkpoint: bool = False,
     ):
         super().__init__()
         self.dec = Decoder(dec_net)
@@ -58,6 +72,7 @@ class TuneableCodec(nn.Module):
             self.log_sigma_p = nn.Parameter(torch.tensor(math.log(sigma_p)))  # learnable prior std, as a log so it stays > 0
         self.lam, self.beta = lam, beta
         self.rounding_mode, self.temperature = rounding_mode, temperature
+        self.checkpoint = checkpoint
         self.lam_range = lam_range  # (lo, hi): forward draws lam per image log-uniformly on it; None: lam for all; eval: lam
         self.rt = dict(P_mean=P_mean, P_std=P_std, data_proportion=data_proportion, uniform=uniform_rt)  # decoder (r, t)
         # weights on the derivative corrections: decoder (1 - alpha) ||u - v||^2 + alpha ||V - v||^2, rate
@@ -77,6 +92,11 @@ class TuneableCodec(nn.Module):
         else:
             return [self.mu_p, self.log_sigma_p]
 
+    def _maybe_checkpoint(self, fn, *args):
+        if self.checkpoint and not self._compiled and torch.is_grad_enabled():
+            return checkpoint(fn, *args, use_reentrant=False)
+        return fn(*args)
+
     @property
     def sigma_p(self) -> Tensor:
         """Prior standard deviation, exp of the learned log."""
@@ -86,10 +106,15 @@ class TuneableCodec(nn.Module):
         """Compile the per-step functions (each JVP inside its region), not the whole rollout, so n never recompiles."""
         # jvp over an already-compiled enc.pred / dec.pred is not traced; compiling the functions that call jvp is.
         # The modules stay uncompiled, so state_dict keys and one_step are unchanged.
-        enc_fn = encoder_velocity_single if self.mass else encoder_velocity
+        if self.checkpoint:  # keep checkpoint inside the compiled function to avoid leaking a forward-AD level
+            enc_fn = _checkpointed_encoder_velocity_single if self.mass else _checkpointed_encoder_velocity
+            dec_fn = _checkpointed_decoder_distortion
+        else:
+            enc_fn = encoder_velocity_single if self.mass else encoder_velocity
+            dec_fn = decoder_distortion
         self._compiled = {
             "enc": torch.compile(enc_fn, *args, **kwargs),
-            "dec": torch.compile(decoder_distortion, *args, **kwargs),
+            "dec": torch.compile(dec_fn, *args, **kwargs),
         }
 
     def forward(self, x: Tensor) -> dict[str, Tensor]:
@@ -142,7 +167,9 @@ class TuneableCodec(nn.Module):
             w_rate = (1 - r).square()
             w = w_rate.view(-1, 1, 1, 1)
             if self.mass:
-                V, eps_hat = enc_velocity(self.enc, state, tangent, r, t, lam, mode)  # (V, the encoder's own endpoint)
+                V, eps_hat = self._maybe_checkpoint(
+                    enc_velocity, self.enc, state, tangent, r, t, lam, mode
+                )  # (V, the encoder's own endpoint)
                 y_hat = V + x
                 y = quantize_latent(y_hat, self.rounding_mode, self.temperature)
                 rate = mass_codelength(
@@ -151,7 +178,9 @@ class TuneableCodec(nn.Module):
                 reg_total = reg_total + rounding_regularizer(y_hat, self.rounding_mode, self.temperature)
                 mass_sum = mass_sum + rate.detach()  # [B] bits, logging only
             else:
-                a, Bv, mu, sigma = enc_velocity(self.enc, state, tangent, r, t, lam, mode)
+                a, Bv, mu, sigma = self._maybe_checkpoint(
+                    enc_velocity, self.enc, state, tangent, r, t, lam, mode
+                )
                 kl_eps = kl_codelength(mu, sigma, self.mu_p, self.sigma_p)  # [B] bits of this step's latent, no derivatives
                 kl_v = velocity_kl(a, Bv, x, self.mu_p, self.sigma_p)  # [B] bits of the velocity, with the JVP terms
                 rate = (1 - self.gamma) * kl_eps + self.gamma * kl_v
@@ -166,7 +195,9 @@ class TuneableCodec(nn.Module):
             y = w * y + (1 - w) * y.detach()
             r_d, t_d, _ = sample_rt(B, device=dev, **self.rt)  # fresh decoder times per step
             t_d = t_d.clamp_min(self.min_gap)  # r_d <= t_d still holds; as pMF's 0.05 clip on t
-            d, x_phi, v_err = dec_distortion(self.dec, x, y, r_d, t_d, lam, mode, alpha=self.alpha)  # [B], x_phi, [B]
+            d, x_phi, v_err = self._maybe_checkpoint(
+                dec_distortion, self.dec, x, y, r_d, t_d, lam, mode, self.alpha
+            )  # [B], x_phi, [B]
             dec_dist = dec_dist + t_d.square() * d  # [B]
             x_mse = x_mse + (x_phi.detach() - x).pow(2).flatten(1).mean(1)  # [B] per-element MSE of the decoder mean
             v_mse = v_mse + v_err.detach() / x[0].numel()  # [B] per-element ||V - v||^2

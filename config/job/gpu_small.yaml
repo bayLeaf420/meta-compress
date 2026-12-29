@@ -103,6 +103,7 @@ model:
   tuneable:
     mass: true  # mass codelength path: learned LatentPrior and MassEncoder
     prior_K: 1  # Logistic components per patch dimension
+    checkpoint: true  # checkpoint the encoder_velocity/decoder_distortion JVP calls
     dec_net:
       patch_size: 16  # 256 px crops -> 16 x 16 = 256 tokens (patch 8: 1,024), so ~16x less attention memory and work
       embed_dim: 256

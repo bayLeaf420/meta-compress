@@ -106,6 +106,42 @@ def test_mass_forward_returns_finite_terms_and_gradients():
         assert any(g is not None and torch.isfinite(g).all() for g in grads)
 
 
+@pytest.mark.parametrize("mass", [False, True])
+def test_activation_checkpoint_matches_plain(mass):
+    torch.manual_seed(0)
+    net = TuneableCodec(DEC, lam=100.0, beta=0.1, mass=mass, prior_K=2, n_min=2, n_max=2, grad_steps=1)
+    x = torch.rand(2, 3, 32, 48)
+
+    torch.manual_seed(1)
+    out_off = net(x)
+    grads_off = torch.autograd.grad(tuneable_loss(out_off, None), list(net.parameters()), allow_unused=True)
+
+    net.checkpoint = True
+    torch.manual_seed(1)
+    out_on = net(x)
+    grads_on = torch.autograd.grad(tuneable_loss(out_on, None), list(net.parameters()), allow_unused=True)
+
+    for key in out_off:
+        torch.testing.assert_close(out_on[key], out_off[key])
+    for a, b in zip(grads_on, grads_off):
+        if a is None or b is None:
+            assert a is None and b is None
+        else:
+            torch.testing.assert_close(a, b)
+
+
+def test_activation_checkpoint_with_compiled_steps():
+    net = TuneableCodec(DEC, lam=100.0, beta=0.1, mass=True, prior_K=2, n_min=2, n_max=2, grad_steps=1,
+                        checkpoint=True)
+    net.compile(backend="eager")
+    for _ in range(2):
+        out = net(torch.rand(2, 3, 32, 48))
+        assert all(torch.isfinite(v).all() for v in out.values())
+        (out["codelength"] + out["lam"] * out["dec_dist"]).sum().backward()
+    for part in (net.enc, net.dec):
+        assert any(p.grad is not None and torch.isfinite(p.grad).all() for p in part.parameters())
+
+
 @pytest.mark.parametrize("n, expected_calls", [(1, 1), (3, 2)])
 def test_first_step_is_loss_carrying_only_for_single_jump(monkeypatch, n, expected_calls):
     calls = []

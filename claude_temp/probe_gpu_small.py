@@ -1,19 +1,28 @@
 """Peak memory and step time of gpu_small training steps at a fixed n, for several batch sizes. argv: device n batches...; bf16 autocast if the config sets train.bf16."""
+import os
 import sys
 import time
 import torch
 from hydra import compose, initialize
 from omegaconf import OmegaConf
+from model.tuneable.losses import tuneable_loss
 from model.tuneable.net import TuneableCodec
 
 dev, n, batches = sys.argv[1], int(sys.argv[2]), [int(b) for b in sys.argv[3:]]
 initialize(version_base=None, config_path="../config")
 c = compose("default", overrides=["job=gpu_small", "working_dir=."])
-net = TuneableCodec(**OmegaConf.to_container(c.model.tuneable)).to(dev)
+kwargs = OmegaConf.to_container(c.model.tuneable)
+if "CHECKPOINT" in os.environ:
+    kwargs["checkpoint"] = bool(int(os.environ["CHECKPOINT"]))
+net = TuneableCodec(**kwargs).to(dev)
+use_compile = bool(int(os.environ.get("COMPILE", "0")))
+if use_compile:
+    net.compile()
 net.n_min = net.n_max = n
 opt = torch.optim.Adam(net.parameters(), lr=1e-6)
 bf16 = bool(c.train.bf16)
-print(f"bf16 {bf16}, n {n}, grad_steps {net.grad_steps}, trainable {sum(p.numel() for p in net.parameters()):,}", flush=True)
+print(f"bf16 {bf16}, checkpoint {net.checkpoint}, compile {use_compile}, n {n}, grad_steps {net.grad_steps}, "
+      f"trainable {sum(p.numel() for p in net.parameters()):,}", flush=True)
 for bs in batches:
     x = torch.rand(bs, 3, 256, 256, device=dev)  # [bs, 3, 256, 256] like the training crops
     try:
@@ -24,7 +33,7 @@ for bs in batches:
             t0 = time.time()
             with torch.autocast(device_type=torch.device(dev).type, dtype=torch.bfloat16, enabled=bf16):  # as Model
                 out = net(x)
-            loss = (out["codelength"] + out["lam"] * out["dec_dist"]).mean()
+            loss = tuneable_loss(out, None)
             opt.zero_grad()
             loss.backward()
             opt.step()
