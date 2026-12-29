@@ -128,6 +128,16 @@ def test_encoder_velocity_stops_gradient_through_the_tangent():
     assert state.grad is not None and state.grad.abs().sum() > 0  # the primal pass still carries the gradient
 
 
+def test_encoder_velocity_backprop_mode_trains_tangent():
+    x, eps, xi, r, t, lam, mode = enc_inputs()
+    tangent = (eps - x).requires_grad_()
+    state = x.clone().requires_grad_()
+    a, B, _, _ = encoder_velocity(open_encoder(), state, tangent, r, t, lam, mode, "backprop")
+    (a.sum() + B.sum()).backward()
+    assert tangent.grad is not None and tangent.grad.abs().sum() > 0
+    assert state.grad is not None and state.grad.abs().sum() > 0
+
+
 def test_velocity_kl_matches_typ_step_4():
     torch.manual_seed(2)
     a, B, x = torch.randn(2, 3, 8, 8), torch.randn(2, 3, 8, 8), torch.rand(2, 3, 8, 8)

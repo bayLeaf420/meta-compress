@@ -130,9 +130,10 @@ def test_activation_checkpoint_matches_plain(mass):
             torch.testing.assert_close(a, b)
 
 
-def test_activation_checkpoint_with_compiled_steps():
+@pytest.mark.parametrize("jvp_mode", ["stop_gradient", "backprop"])
+def test_activation_checkpoint_with_compiled_steps(jvp_mode):
     net = TuneableCodec(DEC, lam=100.0, beta=0.1, mass=True, prior_K=2, n_min=2, n_max=2, grad_steps=1,
-                        checkpoint=True)
+                        checkpoint=True, jvp_mode=jvp_mode)
     net.compile(backend="eager")
     for _ in range(2):
         out = net(torch.rand(2, 3, 32, 48))

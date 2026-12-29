@@ -14,6 +14,8 @@ c = compose("default", overrides=["job=gpu_small", "working_dir=."])
 kwargs = OmegaConf.to_container(c.model.tuneable)
 if "CHECKPOINT" in os.environ:
     kwargs["checkpoint"] = bool(int(os.environ["CHECKPOINT"]))
+if "JVP_MODE" in os.environ:
+    kwargs["jvp_mode"] = os.environ["JVP_MODE"]
 net = TuneableCodec(**kwargs).to(dev)
 use_compile = bool(int(os.environ.get("COMPILE", "0")))
 if use_compile:
@@ -21,7 +23,8 @@ if use_compile:
 net.n_min = net.n_max = n
 opt = torch.optim.Adam(net.parameters(), lr=1e-6)
 bf16 = bool(c.train.bf16)
-print(f"bf16 {bf16}, checkpoint {net.checkpoint}, compile {use_compile}, n {n}, grad_steps {net.grad_steps}, "
+print(f"bf16 {bf16}, checkpoint {net.checkpoint}, compile {use_compile}, jvp_mode {net.jvp_mode}, "
+      f"n {n}, grad_steps {net.grad_steps}, "
       f"trainable {sum(p.numel() for p in net.parameters()):,}", flush=True)
 for bs in batches:
     x = torch.rand(bs, 3, 256, 256, device=dev)  # [bs, 3, 256, 256] like the training crops

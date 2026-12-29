@@ -18,16 +18,16 @@ from model.tuneable.rounding import quantize_latent
 from model.tuneable.sampling import sample_rt
 
 
-def _checkpointed_encoder_velocity(enc, state, tangent, r, t, lam, mode):
-    return checkpoint(encoder_velocity, enc, state, tangent, r, t, lam, mode, use_reentrant=False)
+def _checkpointed_encoder_velocity(enc, state, tangent, r, t, lam, mode, jvp_mode):
+    return checkpoint(encoder_velocity, enc, state, tangent, r, t, lam, mode, jvp_mode, use_reentrant=False)
 
 
-def _checkpointed_encoder_velocity_single(enc, state, tangent, r, t, lam, mode):
-    return checkpoint(encoder_velocity_single, enc, state, tangent, r, t, lam, mode, use_reentrant=False)
+def _checkpointed_encoder_velocity_single(enc, state, tangent, r, t, lam, mode, jvp_mode):
+    return checkpoint(encoder_velocity_single, enc, state, tangent, r, t, lam, mode, jvp_mode, use_reentrant=False)
 
 
-def _checkpointed_decoder_distortion(dec, x, y, r, t, lam, mode, alpha):
-    return checkpoint(decoder_distortion, dec, x, y, r, t, lam, mode, alpha, use_reentrant=False)
+def _checkpointed_decoder_distortion(dec, x, y, r, t, lam, mode, alpha, jvp_mode):
+    return checkpoint(decoder_distortion, dec, x, y, r, t, lam, mode, alpha, jvp_mode, use_reentrant=False)
 
 
 # No library or reference covers this, because it only joins this repo's pieces as training_instructions.md section 2
@@ -59,6 +59,7 @@ class TuneableCodec(nn.Module):
         rounding_mode: str = "soft",
         temperature: float = 1.0,
         checkpoint: bool = False,
+        jvp_mode: str = "stop_gradient",
     ):
         super().__init__()
         self.dec = Decoder(dec_net)
@@ -73,6 +74,7 @@ class TuneableCodec(nn.Module):
         self.lam, self.beta = lam, beta
         self.rounding_mode, self.temperature = rounding_mode, temperature
         self.checkpoint = checkpoint
+        self.jvp_mode = jvp_mode
         self.lam_range = lam_range  # (lo, hi): forward draws lam per image log-uniformly on it; None: lam for all; eval: lam
         self.rt = dict(P_mean=P_mean, P_std=P_std, data_proportion=data_proportion, uniform=uniform_rt)  # decoder (r, t)
         # weights on the derivative corrections: decoder (1 - alpha) ||u - v||^2 + alpha ||V - v||^2, rate
@@ -168,7 +170,7 @@ class TuneableCodec(nn.Module):
             w = w_rate.view(-1, 1, 1, 1)
             if self.mass:
                 V, eps_hat = self._maybe_checkpoint(
-                    enc_velocity, self.enc, state, tangent, r, t, lam, mode
+                    enc_velocity, self.enc, state, tangent, r, t, lam, mode, self.jvp_mode
                 )  # (V, the encoder's own endpoint)
                 y_hat = V + x
                 y = quantize_latent(y_hat, self.rounding_mode, self.temperature)
@@ -179,7 +181,7 @@ class TuneableCodec(nn.Module):
                 mass_sum = mass_sum + rate.detach()  # [B] bits, logging only
             else:
                 a, Bv, mu, sigma = self._maybe_checkpoint(
-                    enc_velocity, self.enc, state, tangent, r, t, lam, mode
+                    enc_velocity, self.enc, state, tangent, r, t, lam, mode, self.jvp_mode
                 )
                 kl_eps = kl_codelength(mu, sigma, self.mu_p, self.sigma_p)  # [B] bits of this step's latent, no derivatives
                 kl_v = velocity_kl(a, Bv, x, self.mu_p, self.sigma_p)  # [B] bits of the velocity, with the JVP terms
@@ -196,7 +198,7 @@ class TuneableCodec(nn.Module):
             r_d, t_d, _ = sample_rt(B, device=dev, **self.rt)  # fresh decoder times per step
             t_d = t_d.clamp_min(self.min_gap)  # r_d <= t_d still holds; as pMF's 0.05 clip on t
             d, x_phi, v_err = self._maybe_checkpoint(
-                dec_distortion, self.dec, x, y, r_d, t_d, lam, mode, self.alpha
+                dec_distortion, self.dec, x, y, r_d, t_d, lam, mode, self.alpha, self.jvp_mode
             )  # [B], x_phi, [B]
             dec_dist = dec_dist + t_d.square() * d  # [B]
             x_mse = x_mse + (x_phi.detach() - x).pow(2).flatten(1).mean(1)  # [B] per-element MSE of the decoder mean

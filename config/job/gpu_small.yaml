@@ -104,6 +104,7 @@ model:
     mass: true  # mass codelength path: learned LatentPrior and MassEncoder
     prior_K: 8  # Logistic components per patch dimension
     checkpoint: true  # checkpoint the encoder_velocity/decoder_distortion JVP calls
+    jvp_mode: 'stop_gradient'  # 'stop_gradient' uses flash and drops du/dt gradients; 'backprop' uses math SDPA and trains through them
     dec_net:
       patch_size: 16  # 256 px crops -> 16 x 16 = 256 tokens (patch 8: 1,024), so ~16x less attention memory and work
       embed_dim: 320

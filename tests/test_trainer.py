@@ -40,4 +40,5 @@ def test_gpu_small_enables_mass_and_prior_schedule():
     assert cfg.model.tuneable.mass is True
     assert cfg.model.tuneable.prior_K == 8
     assert cfg.model.tuneable.checkpoint is True
+    assert cfg.model.tuneable.jvp_mode == "stop_gradient"
     assert len(cfg.train.prior_schedule) == len(cfg.train.schedule)
