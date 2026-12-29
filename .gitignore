@@ -60,6 +60,7 @@ wheels/
 MANIFEST
 inputs/*
 
+!inputs/manifest.jsonl
 !inputs/.gitkeep
 
 # PyInstaller
