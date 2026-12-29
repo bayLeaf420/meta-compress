@@ -33,3 +33,10 @@ def test_tuneable_build_gives_finite_scalar_loss():
 def test_no_model_section_keeps_dmci(monkeypatch):
     monkeypatch.setattr(trainer, "Net_arch", lambda cfg: "dmci-stub")  # building real DMCI is not needed to test routing
     assert trainer.build_net(OmegaConf.create({"model": None})) == ("dmci-stub", rd_loss, rd_terms)
+
+
+def test_gpu_small_enables_mass_and_prior_schedule():
+    cfg = OmegaConf.load("config/job/gpu_small.yaml")
+    assert cfg.model.tuneable.mass is True
+    assert cfg.model.tuneable.prior_K == 1
+    assert len(cfg.train.prior_schedule) == len(cfg.train.schedule)

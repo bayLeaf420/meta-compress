@@ -7,7 +7,7 @@ from torch.func import jvp
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
 from model.tuneable.losses import (decoder_distortion, encoder_distortion, encoder_velocity, kl_codelength,
-                                   tuneable_loss, velocity_kl)
+                                   tuneable_loss, tuneable_terms, velocity_kl)
 
 MU_P, SIG_P = 0.2, 1.5
 
@@ -204,3 +204,21 @@ def test_tuneable_loss_beta_zero_drops_encoder_distortion():
     out = {"codelength": torch.tensor([5.0]), "dec_dist": torch.tensor([2.0]), "enc_dist": torch.tensor([1e6]),
            "lam": torch.tensor([3.0]), "beta": torch.tensor([0.0])}
     torch.testing.assert_close(tuneable_loss(out, None), torch.tensor(11.0 / 4))  # (5 + 3 * 2) / (1 + 3)
+
+
+def test_tuneable_loss_includes_regularizer_inside_per_image_weighting():
+    out = {"codelength": torch.tensor([10.0, 20.0]), "dec_dist": torch.tensor([1.0, 2.0]),
+           "enc_dist": torch.tensor([3.0, 4.0]), "lam": torch.tensor([100.0, 100.0]),
+           "beta": torch.tensor([0.1, 0.1]), "reg": torch.tensor([2.0, 4.0])}
+    # per image: 140 + 0.01 * 2 and 260 + 0.01 * 4, then each divided by 1 + 100
+    torch.testing.assert_close(tuneable_loss(out, None), torch.tensor(((140.02 + 260.04) / 2) / 101))
+
+
+def test_tuneable_terms_switches_between_mass_and_kl_rate():
+    gaussian = {"kl_target_bpp": torch.tensor([1.0, 3.0]), "kl_velocity_bpp": torch.tensor([5.0, 7.0]),
+                "x_psnr": torch.tensor([9.0, 11.0]), "v_psnr": torch.tensor([13.0, 15.0])}
+    mass = {**gaussian, "mass_bpp": torch.tensor([2.0, 4.0])}
+    assert set(tuneable_terms(gaussian)) == {"kl_target_bpp", "kl_velocity_bpp", "x_psnr", "v_psnr"}
+    torch.testing.assert_close(tuneable_terms(gaussian)["kl_target_bpp"], torch.tensor(2.0))
+    assert set(tuneable_terms(mass)) == {"mass_bpp", "kl_velocity_bpp", "x_psnr", "v_psnr"}
+    torch.testing.assert_close(tuneable_terms(mass)["mass_bpp"], torch.tensor(3.0))

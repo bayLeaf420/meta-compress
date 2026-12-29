@@ -3,11 +3,11 @@ from torch import Tensor
 from torch.nn import functional as F
 
 from model.tuneable.prior import LatentPrior
-from model.tuneable.rounding import quantize_latent
+from model.tuneable.rounding import quantize_latent, softround_overfit_penalty
 
 
 def codelength_bits(
-    z: torch.Tensor,  # [B, C, H, W], float soft-rounded latent in [0, 255] (keeps its graph)
+    z: torch.Tensor,  # [B, C, H, W], float soft-rounded latent (keeps its graph)
     logits: torch.Tensor,  # [K, p * p * C]
     mean: torch.Tensor,  # [K, p * p * C]
     scale: torch.Tensor,  # [K, p * p * C]
@@ -41,9 +41,7 @@ def codelength_bits(
     low = (z - 0.5 - mean) / scale
     high = (z + 0.5 - mean) / scale
 
-    mid = F.logsigmoid(high) + F.logsigmoid(-low) + torch.log(-torch.expm1(-1.0 / scale))
-
-    lnP_k = torch.where(z <= 0, F.logsigmoid(high), torch.where(z >= 255, F.logsigmoid(-low), mid))
+    lnP_k = F.logsigmoid(high) + F.logsigmoid(-low) + torch.log(-torch.expm1(-1.0 / scale))
     lnW = F.log_softmax(logits, dim=1)
     lnP = torch.logsumexp(lnW + lnP_k, dim=1)  # [B, K, L, D] -> [B, L, D]
     bits = -lnP / torch.log(torch.tensor(2.0, dtype=torch.float32))
@@ -54,3 +52,12 @@ def codelength_bits(
 def mass_codelength(y: Tensor, prior: LatentPrior, patch_size: int, rounding_mode: str, T: float) -> Tensor:
     rounded_y = quantize_latent(y, rounding_mode, T)
     return codelength_bits(rounded_y, prior.logits, prior.mean, prior.scale, patch_size)
+
+
+def rounding_regularizer(y: Tensor, rounding_mode: str, T: float) -> Tensor:
+    if rounding_mode == "soft":
+        return softround_overfit_penalty(y, T).flatten(1).mean(1) # [B, C, H, W] -> [B,]
+    elif rounding_mode == "hard":
+        return torch.zeros((y.shape[0],), dtype=y.dtype, device=y.device) # [B, C, H, W] -> [B,]
+    else:
+        raise ValueError(f"Invalid input: '{rounding_mode}'. Expected 'soft' or 'hard'.")

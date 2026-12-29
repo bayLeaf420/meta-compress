@@ -25,6 +25,21 @@ def lam_range_for_epoch(cur, epoch):
     return lo_start * (cur["lo"] / lo_start) ** frac, cur["hi_start"] * (cur["hi_end"] / cur["hi_start"]) ** frac
 
 
+def temperature_for_epoch(schedule: list, epoch: int) -> float:
+    for n_epochs, T in schedule:
+        if epoch < n_epochs:
+            return T
+        epoch -= n_epochs
+    return schedule[-1][1]
+
+
+def rounding_state_for_epoch(epoch, total_epochs, schedule, hard_epochs) -> tuple[str, float]:
+    if epoch >= total_epochs - hard_epochs:
+        return ("hard", 0.0)
+    else:
+        return ("soft", temperature_for_epoch(schedule, epoch))
+
+
 def train_model(cfg, model, train_loader, writer):
     logger = get_logger(cfg, os.path.basename(__file__))
     model.net.train()
@@ -38,12 +53,22 @@ def train_model(cfg, model, train_loader, writer):
 
     if writer is not None:
         writer.logging_with_step(lr, model.step, "lr")
+    net = model.net.module if hasattr(model.net, "module") else model.net  # unwrap DDP
     cur = OmegaConf.select(cfg, "model.lam_curriculum")
     if cur is not None:  # set TuneableCodec's per-image λ range for this epoch
-        net = model.net.module if hasattr(model.net, "module") else model.net  # unwrap DDP
         net.lam_range = lam_range_for_epoch(cur, model.epoch)
         if writer is not None:
             writer.logging_with_step(net.lam_range[1], model.step, "lam_hi")
+    rounding_schedule = OmegaConf.select(cfg, "model.rounding_schedule")
+    if rounding_schedule is not None:  # set the rounding state for this epoch
+        hard_epochs = OmegaConf.select(cfg, "model.rounding_hard_epochs")
+        if hard_epochs is None:
+            hard_epochs = 0
+        net.rounding_mode, net.temperature = rounding_state_for_epoch(
+            model.epoch, cfg.num_epoch + 1, rounding_schedule, hard_epochs
+        )
+        if writer is not None:
+            writer.logging_with_step(net.temperature, model.step, "rounding_temperature")
 
     if is_logging_process():
         pbar = tqdm(train_loader, postfix=f"loss: {model.log.loss_v:.04f}")

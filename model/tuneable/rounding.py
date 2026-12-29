@@ -26,7 +26,7 @@ def softround_overfit_penalty(x: Tensor, T: float):
     # raise NotImplementedError("To be imlemented")
     delta_factor = torch.cos(math.pi * x) / (T * math.pi)
     t_factor = torch.tensor(1.0 / (2.0 * T))
-    return t_factor * torch.cosh(-delta_factor).reciprocal().square() / torch.tanh(t_factor)
+    return (t_factor * torch.cosh(-delta_factor).reciprocal().square() / torch.tanh(t_factor))
 
 
 def quantize_latent(y: Tensor, rounding_mode: str, T: float) -> Tensor:

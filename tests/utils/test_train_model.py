@@ -2,6 +2,7 @@ import math
 
 import torch
 import torch.nn as nn
+from omegaconf import open_dict
 
 from model.model import Model, rd_loss, rd_terms
 from tests.test_case import ProjectTestCase
@@ -64,3 +65,14 @@ class TestTrainTerms(ProjectTestCase):
         names = [n for n, _, _ in calls]
         assert not [n for n in names if n.startswith("train_terms/")]
         assert "train_loss" in names
+
+    def test_rounding_state_uses_inclusive_num_epoch(self):
+        with open_dict(self.cfg):
+            self.cfg.num_epoch = 8
+            self.cfg.model = {"rounding_schedule": [[2, 1.0], [2, 0.5], [1, 0.25]], "rounding_hard_epochs": 2}
+        net = Stub()
+        model = Model(self.cfg, net, rd_loss, terms_f=None)
+        for epoch, expected in ((6, ("soft", 0.25)), (7, ("hard", 0.0))):
+            model.epoch = epoch
+            train_model(self.cfg, model, self.batches, None)
+            assert (net.rounding_mode, net.temperature) == expected

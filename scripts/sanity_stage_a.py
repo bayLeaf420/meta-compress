@@ -28,6 +28,13 @@ def image_tiles(path: str, size: int) -> torch.Tensor:
     return t.permute(1, 2, 0, 3, 4).reshape(-1, 3, size, size)  # -> [N, 3, s, s]
 
 
+def prior_summary(net: TuneableCodec) -> str:
+    if net.mass:
+        return (f"prior K={net.prior.K} mean {net.prior.mean.mean().item():.3f} "
+                f"scale {torch.nn.functional.softplus(net.prior.scale).mean().item():.3f}")
+    return f"prior N({net.mu_p.item():.3f}, {net.sigma_p.item():.3f}^2)"
+
+
 def main(a: DictConfig) -> None:
     torch.manual_seed(a.seed)
     tiles = image_tiles(a.image, a.size)
@@ -36,7 +43,7 @@ def main(a: DictConfig) -> None:
     kw = OmegaConf.to_container(a.tuneable)
     net = TuneableCodec(**kw)  # lam_range is set every step from lam_curriculum below
     params = [p for p in net.parameters() if p.requires_grad]
-    prior = [net.mu_p, net.log_sigma_p]  # the learnable prior trains at prior_lr_scale * lr
+    prior = list(net.prior_parameters())  # the learnable prior trains at prior_lr_scale * lr
     rest = [p for p in params if all(p is not q for q in prior)]
     opt = torch.optim.Adam([{"params": rest}, {"params": prior, "lr": a.lr * a.prior_lr_scale}], lr=a.lr)
     # linear warmup from lr * 1e-3 to lr over warmup_steps, then cosine down to min_lr at the last step
@@ -65,7 +72,7 @@ def main(a: DictConfig) -> None:
             wt = {"codelength": w, "dec_dist": w * out["lam"], "enc_dist": w * out["lam"] * out["beta"]}
             bpp = {k: (wt[k] * out[k]).mean().item() / x[0, 0].numel() for k in TERMS}  # [B] -> loss bits per pixel
             lo, hi = out["lam"].min().item(), out["lam"].max().item()
-            print(f"step {step:4d} lr {opt.param_groups[0]['lr']:.2e} prior N({net.mu_p.item():.3f}, {net.sigma_p.item():.3f}^2) lam [{lo:.3g}, {hi:.3g}] " + " ".join(f"{k} {v:.4g}bpp" for k, v in bpp.items())
+            print(f"step {step:4d} lr {opt.param_groups[0]['lr']:.2e} {prior_summary(net)} lam [{lo:.3g}, {hi:.3g}] " + " ".join(f"{k} {v:.4g}bpp" for k, v in bpp.items())
                   + f" psnr {psnr:.2f} bpp {ev_bpp:.3f}")
     first, last = ({k: np.mean([h[k] for h in part]) for k in TERMS} for part in (hist[:10], hist[-10:]))
     for k in TERMS:
@@ -75,8 +82,11 @@ def main(a: DictConfig) -> None:
     out_dir = os.path.join(a.recon_dir, time.strftime("%Y-%m-%d_%H-%M-%S"))
     os.makedirs(out_dir, exist_ok=True)
     rows = [x_ev]  # row 0: the fixed eval tiles; then per lam a row decoded from mu and a row decoded from eps_hat
-    noise = torch.randn(x_ev.shape, generator=torch.Generator().manual_seed(0))  # same noise for every lam
-    eps = net.mu_p.detach() + net.sigma_p.detach() * torch.randn(x_ev.shape, generator=torch.Generator().manual_seed(1))  # prior target
+    if net.mass:
+        noise = eps = None
+    else:
+        noise = torch.randn(x_ev.shape, generator=torch.Generator().manual_seed(0))  # same noise for every lam
+        eps = net.mu_p.detach() + net.sigma_p.detach() * torch.randn(x_ev.shape, generator=torch.Generator().manual_seed(1))  # prior target
     B = len(x_ev)
     zero, one, mode = torch.zeros(B), torch.ones(B), torch.zeros(B, dtype=torch.long)
     for lam in a.recon_lams:
@@ -84,17 +94,30 @@ def main(a: DictConfig) -> None:
         # adapted from TuneableCodec.one_step: the decoder gets the sample eps_hat = mu + sigma * noise, as in training
         with torch.no_grad():
             lam_b = torch.full((B,), float(lam))
-            mu, sigma = net.enc.pred(x_ev, zero, one, lam_b, mode)  # 2 x [n, 3, s, s]
-            x_s, _ = net.dec.pred(mu + sigma * noise, zero, one, lam_b, mode)  # [n, 3, s, s]
-            a_v, B_v, _, _ = encoder_velocity(net.enc, x_ev, eps - x_ev, zero, one, lam_b, mode)  # first step, as in training
-            vkl = velocity_kl(a_v, B_v, x_ev, net.mu_p, net.sigma_p).mean().item() / x_ev[0, 0].numel()  # bits per pixel
+            if net.mass:
+                y = net.enc.pred(x_ev, zero, one, lam_b, mode)  # unquantized endpoint
+                x_s, _ = net.dec.pred(y, zero, one, lam_b, mode)  # [n, 3, s, s]
+                vkl = None
+            else:
+                mu, sigma = net.enc.pred(x_ev, zero, one, lam_b, mode)  # 2 x [n, 3, s, s]
+                x_s, _ = net.dec.pred(mu + sigma * noise, zero, one, lam_b, mode)  # [n, 3, s, s]
+                a_v, B_v, _, _ = encoder_velocity(net.enc, x_ev, eps - x_ev, zero, one, lam_b, mode)  # first step, as in training
+                vkl = velocity_kl(a_v, B_v, x_ev, net.mu_p, net.sigma_p).mean().item() / x_ev[0, 0].numel()  # bits per pixel
         psnr_s = (10 * torch.log10(1 / (x_s.clamp(0, 1) - x_ev).pow(2).flatten(1).mean(1))).mean().item()
         rows += [ev["x_phi"].clamp(0, 1), x_s.clamp(0, 1)]
-        print(f"recon lam {lam:g}: mean sigma {sigma.mean().item():.4f}  psnr from mu {ev['psnr'].mean().item():.2f}"
-              f"  psnr from eps_hat {psnr_s:.2f}  bpp (eps-KL) {ev['bpp'].mean().item():.3f}  bpp (velocity KL) {vkl:.3f}")
+        if net.mass:
+            print(f"recon lam {lam:g}: psnr from quantized endpoint {ev['psnr'].mean().item():.2f}"
+                  f"  psnr from unquantized endpoint {psnr_s:.2f}  bpp (mass) {ev['bpp'].mean().item():.3f}")
+        else:
+            print(f"recon lam {lam:g}: mean sigma {sigma.mean().item():.4f}  psnr from mu {ev['psnr'].mean().item():.2f}"
+                  f"  psnr from eps_hat {psnr_s:.2f}  bpp (eps-KL) {ev['bpp'].mean().item():.3f}  bpp (velocity KL) {vkl:.3f}")
     save_image(torch.cat(rows), os.path.join(out_dir, "recon_grid.png"), nrow=B)  # [(1+2L)*n, 3, s, s] grid
-    print(f"saved {out_dir}/recon_grid.png: row 0 originals; then for lam = {list(a.recon_lams)} a row from mu, "
-          f"a row from eps_hat")
+    if net.mass:
+        print(f"saved {out_dir}/recon_grid.png: row 0 originals; then for lam = {list(a.recon_lams)} a row from the "
+              "quantized endpoint, a row from the unquantized endpoint")
+    else:
+        print(f"saved {out_dir}/recon_grid.png: row 0 originals; then for lam = {list(a.recon_lams)} a row from mu, "
+              f"a row from eps_hat")
 
 if __name__ == "__main__":
     main(OmegaConf.merge(OmegaConf.load("config/sanity_stage_a.yaml"), OmegaConf.from_cli()))  # plain load, no Hydra

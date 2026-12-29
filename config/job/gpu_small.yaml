@@ -54,6 +54,38 @@ train:
     - [10, 8.235120e-06, 256]
     - [10, 6.174278e-06, 256]
     - [10, 5.131013e-06, 256]
+  prior_schedule:  # prior LR at 0.1x train.schedule (same shape as train.schedule)
+    - [5, 1.181000e-07, 256]
+    - [5, 2.100266e-07, 256]
+    - [5, 5.020723e-07, 256]
+    - [5, 1.346633e-06, 256]
+    - [5, 3.247216e-06, 256]
+    - [5, 5.852784e-06, 256]
+    - [5, 7.753367e-06, 256]
+    - [5, 8.597928e-06, 256]
+    - [5, 8.889973e-06, 256]
+    - [5, 8.981900e-06, 256]
+    - [250, 9.000000e-06, 256]
+    - [10, 8.986899e-06, 256]
+    - [10, 8.882572e-06, 256]
+    - [10, 8.676488e-06, 256]
+    - [10, 8.373721e-06, 256]
+    - [10, 7.981725e-06, 256]
+    - [10, 7.510154e-06, 256]
+    - [10, 6.970619e-06, 256]
+    - [10, 6.376405e-06, 256]
+    - [10, 5.742143e-06, 256]
+    - [10, 5.083451e-06, 256]
+    - [10, 4.416549e-06, 256]
+    - [10, 3.757857e-06, 256]
+    - [10, 3.123595e-06, 256]
+    - [10, 2.529381e-06, 256]
+    - [10, 1.989846e-06, 256]
+    - [10, 1.518275e-06, 256]
+    - [10, 1.126279e-06, 256]
+    - [10, 8.235120e-07, 256]
+    - [10, 6.174278e-07, 256]
+    - [10, 5.131013e-07, 256]
 test:
   interval: 10
   batch_size: 8  # per GPU
@@ -63,7 +95,14 @@ model:
     hi_start: 100.0
     hi_end: 100.0
     ramp_epochs: 1
+  rounding_schedule:  # [n_epochs, T] rows; the last row's T holds after its epochs
+    - [250, 1.0]
+    - [150, 0.5]
+    - [100, 0.25]
+  rounding_hard_epochs: 10  # final epochs use straight-through hard rounding
   tuneable:
+    mass: true  # mass codelength path: learned LatentPrior and MassEncoder
+    prior_K: 1  # Logistic components per patch dimension
     dec_net:
       patch_size: 16  # 256 px crops -> 16 x 16 = 256 tokens (patch 8: 1,024), so ~16x less attention memory and work
       embed_dim: 256
@@ -72,13 +111,13 @@ model:
       ffn_ratio: 4.0
       freq_dim: 32  # 20.98 M trainable, of which 5.90 M the (trained) DCT/IDCT at patch 16
     alpha: 0.1  # decoder: plain flow-matching error + 0.1 x the (t - r) du/dt correction
-    gamma: 0.1  # rate: Gaussian KL of (mu, sigma) + 0.1 x the velocity-KL correction
+    gamma: 0.1  # Gaussian path only: rate = (1 - gamma) KL_eps + gamma KL_velocity
     uniform_rt: false  # decoder (r_d, t_d) logit-normal (TuneableCodec P_mean / P_std defaults), as pMF
     data_proportion: 0.15  # share of decoder pairs with r_d = t_d (flow-matching anchor); the rest have r_d < t_d (gpu_sanity had 0.75)
     n_min: 2  # every batch is a rollout of n ~ U{2..12} jumps: no single jump (0, 1), whose rate ignores mu, sigma
     n_max: 24
     min_gap: 0.05  # encoder 1 - r >= 0.05 and decoder t >= 0.05 (per-step losses scale as 1 / gap^2)
-    grad_steps: 2  # loss and backprop on 2 random rollout steps (scaled by n / 2); the others run without grad
+    grad_steps: 2  # loss and backprop on 2 random loss-carrying rollout steps; the others run without grad
 log:
   summary_interval: 10  # ~6 points per 58-step epoch; scalars only, so negligible cost
   chkpt_dir: 'chkpt_gpu_small'

@@ -84,5 +84,27 @@ def s5():
     print("log(sum(exp(lp))) ->", torch.log(torch.exp(lp).sum()).item(), " logsumexp ->", torch.logsumexp(lp, 0).item())
 
 
+def s6():
+    """ml-004: merging log-sum-exp partials across chunks."""
+    import math
+    sys.path.insert(0, "learning/problems/ml-004")
+    from reference import readout
+    q = torch.ones(3, 1, dtype=torch.float64)
+    k = torch.tensor([[0.0], [math.log(3)]], dtype=torch.float64)
+    v = torch.tensor([[0.0], [4.0]], dtype=torch.float64)
+    out, lse = readout(q, k, v, 1.0, torch.tensor([2, 1, 0]), chunk=1)
+    print("example 1, chunk=1 -> out", out.flatten().tolist(), "lse", lse.tolist())
+    s = torch.tensor([3.0, 1.0, 4.0, 1.0, 5.0], dtype=torch.float64)
+    m1, z1 = s[:2].max(), torch.exp(s[:2] - s[:2].max()).sum()
+    m2, z2 = s[2:].max(), torch.exp(s[2:] - s[2:].max()).sum()
+    m = max(m1, m2)
+    print("chunk A: m1", m1.item(), "z1", z1.item(), " chunk B: m2", m2.item(), "z2", z2.item())
+    print("merged lse", (m + torch.log(z1 * torch.exp(m1 - m) + z2 * torch.exp(m2 - m))).item(), " direct", torch.logsumexp(s, 0).item())
+    print("exp(30000.) f64 ->", torch.exp(torch.tensor(30000.0, dtype=torch.float64)).item())
+    ninf = torch.tensor(-math.inf, dtype=torch.float64)
+    print("exp(-inf - (-inf)) ->", torch.exp(ninf - ninf).item(), " exp(-inf - 0) ->", torch.exp(ninf - 0).item())
+    print("full score matrix bytes [512, 65536] f64 =", 512 * 65536 * 8 / 2**20, "MiB;  one chunk [512, 2048] =", 512 * 2048 * 8 / 2**20, "MiB")
+
+
 if __name__ == "__main__":
     globals()["s" + sys.argv[1]]()

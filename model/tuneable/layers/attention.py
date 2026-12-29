@@ -17,6 +17,27 @@ from typing import List, Tuple
 import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
+from contextlib import contextmanager
+
+
+try:
+    from jvp_flash_attention import JVPAttn
+except ImportError:
+    JVPAttn=None
+
+
+_JVP_FLASH = False
+    
+@contextmanager
+def use_jvp_flash_attention():
+    """Route JVP attentoin throuhg JVP flash attention for this block"""
+    global _JVP_FLASH
+    old = _JVP_FLASH
+    _JVP_FLASH = True
+    try:
+        yield
+    finally:
+        _JVP_FLASH = False
 
 
 # RoPE-related functions:
@@ -121,7 +142,7 @@ class SelfAttention(nn.Module):
     #     return uncat_with_shapes(x_flat, shapes, num_tokens)
 
     def compute_attention(
-        self, qkv: Tensor, attn_bias=None, rope=None, attn_mask=None
+        self, qkv: Tensor, attn_bias=None, rope=None, attn_mask=None,
     ) -> Tensor:
         assert attn_bias is None
         B, N, _ = qkv.shape
@@ -134,6 +155,9 @@ class SelfAttention(nn.Module):
             q, k = self.apply_rope(q, k, rope)
         # no fp32 cast: in case S the jvp runs under no_grad (losses.py), so the math kernel's softmax backward never sees
         # an fp32 tangent grad, and the primal pass keeps the autocast dtype so flash can be chosen
-        x = torch.nn.functional.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)  # [B, head, N, D//head]
-        x = x.transpose(1, 2)
-        return x.reshape([B, N, C])
+        if _JVP_FLASH and JVPAttn is not None:
+            x = JVPAttn.fwd_dual(q, k, v, attn_mask=attn_mask) # [B, head, N, D/head]
+        else:
+            x = torch.nn.functional.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)  # [B, head, N, D//head]
+        x = x.transpose(1, 2) # [B, head, N, D/head] -> [B, N, head, D/head]
+        return x.reshape([B, N, C]) # [B, N, D]

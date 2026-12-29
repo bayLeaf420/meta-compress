@@ -1,0 +1,175 @@
+import math
+
+import torch
+from torch import Tensor, nn
+
+from model.tuneable.codec import Decoder, Encoder
+from model.tuneable.losses import decoder_distortion, encoder_velocity, kl_codelength, velocity_kl
+from model.tuneable.sampling import sample_rt
+
+
+# No library or reference covers this, because it only joins this repo's pieces as training_instructions.md section 2
+# item 5 specifies: the encoder mirrors the decoder (reversed layer_types, separate weights); its target endpoint eps
+# is a sample of the prior N(mu_p, sigma_p^2), independent of x (no teacher, no adapter).
+class TuneableCodec(nn.Module):
+    """Encoder and Decoder; forward returns the per-image loss terms of one train step."""
+
+    def __init__(
+        self,
+        dec_net: dict,
+        lam: float,
+        beta: float,
+        mu_p: float = 0.0,
+        sigma_p: float = 1.0,
+        P_mean: float = -0.4,
+        P_std: float = 1.0,
+        data_proportion: float = 0.5,
+        uniform_rt: bool = False,
+        alpha: float = 1.0,
+        gamma: float = 1.0,
+        grad_steps: int | None = None,
+        min_gap: float = 0.0,
+        lam_range: tuple[float, float] | None = None,
+        n_min: int = 1,
+        n_max: int = 1,
+    ):
+        super().__init__()
+        self.dec = Decoder(dec_net)
+        self.enc = Encoder({**dec_net, "layer_types": list(reversed(dec_net["layer_types"]))})
+        self.lam, self.beta = lam, beta
+        self.mu_p = nn.Parameter(torch.tensor(float(mu_p)))  # learnable prior mean, shared by all elements
+        self.log_sigma_p = nn.Parameter(torch.tensor(math.log(sigma_p)))  # learnable prior std, as a log so it stays > 0
+        self.lam_range = lam_range  # (lo, hi): forward draws lam per image log-uniformly on it; None: lam for all; eval: lam
+        self.rt = dict(P_mean=P_mean, P_std=P_std, data_proportion=data_proportion, uniform=uniform_rt)  # decoder (r, t)
+        # weights on the derivative corrections: decoder (1 - alpha) ||u - v||^2 + alpha ||V - v||^2, rate
+        # (1 - gamma) KL_eps(mu, sigma) + gamma KL_V; 1, 1 is the full velocity loss, 0, 0 the plain Gaussian one
+        self.alpha, self.gamma = alpha, gamma
+        # rollout steps that carry the loss and its graph; the rest run without grad (None: all, full backprop)
+        self.grad_steps = grad_steps
+        # floor on the encoder's 1 - r (interior times in (0, 1 - min_gap)) and the decoder's t: the losses scale as
+        # 1 / (1 - r)^2 and 1 / t^2, so near-0 gaps dominate the batch (logs/2026-12-14_*_check_time_spikes.log)
+        self.min_gap = min_gap
+        self.n_min, self.n_max = n_min, n_max  # encoder rollout steps per train batch, drawn uniformly in [n_min, n_max]
+        self._compiled: dict = {}  # per-step loss functions set by compile(); empty means eager
+
+    def prior_parameters(self):
+        return [self.mu_p, self.log_sigma_p]
+
+    @property
+    def sigma_p(self) -> Tensor:
+        """Prior standard deviation, exp of the learned log."""
+        return self.log_sigma_p.exp()
+
+    def compile(self, *args, **kwargs) -> None:
+        """Compile the per-step functions (each JVP inside its region), not the whole rollout, so n never recompiles."""
+        # jvp over an already-compiled enc.pred / dec.pred is not traced; compiling the functions that call jvp is.
+        # The modules stay uncompiled, so state_dict keys and one_step are unchanged.
+        self._compiled = {
+            "enc": torch.compile(encoder_velocity, *args, **kwargs),
+            "dec": torch.compile(decoder_distortion, *args, **kwargs),
+        }
+
+    def forward(self, x: Tensor) -> dict[str, Tensor]:
+        """x [B, 3, H, W] in [0, 1] -> {codelength (bits), dec_dist, enc_dist, lam, beta}, each [B]."""
+        B, dev = x.shape[0], x.device
+        eps = self.mu_p + self.sigma_p * torch.randn_like(x)  # [B, 3, H, W] prior sample: the encoder's target endpoint
+        if self.lam_range is None:
+            lam = torch.full((B,), self.lam, device=dev)
+        else:
+            lo, hi = self.lam_range
+            lam = lo * (hi / lo) ** torch.rand(B, device=dev)  # [B] one lam per image, log-uniform on [lo, hi]
+        mode = torch.zeros(B, dtype=torch.long, device=dev)  # 0 = lossy
+        n = int(torch.randint(self.n_min, self.n_max + 1, ()))  # one step count for the batch, so shapes stay fixed
+        inner = (1 - self.min_gap) * torch.rand(B, n - 1, device=dev).sort(dim=1).values  # [B, n-1] in (0, 1 - min_gap)
+        s = torch.cat([torch.zeros(B, 1, device=dev), inner, torch.ones(B, 1, device=dev)], dim=1)  # [B, n+1] grid
+        state, tangent = x, eps - x  # k = 1 starts at x, tangent along the straight path to eps
+        enc_velocity = self._compiled.get("enc", encoder_velocity)
+        dec_distortion = self._compiled.get("dec", decoder_distortion)
+        codelength = torch.zeros(B, device=dev)
+        dec_dist = torch.zeros(B, device=dev)
+        kl_eps_sum, kl_v_sum, x_mse, v_mse = (torch.zeros(B, device=dev) for _ in range(4))  # [B] each, logging only
+        partial = self.grad_steps is not None and self.grad_steps < n
+        # partial: loss on grad_steps random steps, scaled by n / grad_steps to estimate the sum over all n steps;
+        # each enters from a detached state, so no gradient flows through earlier jumps and memory is flat in n
+        chosen = set((torch.randperm(n)[: self.grad_steps] + 1).tolist()) if partial else set(range(1, n + 1))
+        for k in range(1, n + 1):
+            r, t = s[:, k - 1].contiguous(), s[:, k].contiguous()  # [B] each; contiguous so jvp tangents match under compile
+            if k not in chosen:  # rollout only: no JVP, no loss, no graph
+                with torch.no_grad():
+                    mu, sigma = self.enc.pred(state, r, t, lam, mode)  # 2 x [B, C, H, W]
+                    eps_hat = mu + sigma * torch.randn_like(x)
+                    tangent = (eps_hat - state) / (1 - r).view(-1, 1, 1, 1)
+                    state = state + ((t - r) / (1 - r)).view(-1, 1, 1, 1) * (eps_hat - state)
+                continue
+            if partial:
+                state, tangent = state.detach(), tangent.detach()
+            a, Bv, mu, sigma = enc_velocity(self.enc, state, tangent, r, t, lam, mode)
+            kl_eps = kl_codelength(mu, sigma, self.mu_p, self.sigma_p)  # [B] bits of this step's latent, no derivatives
+            kl_v = velocity_kl(a, Bv, x, self.mu_p, self.sigma_p)  # [B] bits of the velocity, with the JVP terms
+            # option (d): (1 - r)^2 on the rate, t_d^2 on the decoder (training.typ, the right rescaling); logs unweighted
+            codelength = codelength + (1 - r).square() * ((1 - self.gamma) * kl_eps + self.gamma * kl_v)  # [B] over steps
+            xi = torch.randn_like(x)  # [B, C, H, W] fresh noise per step, shared by eps_hat and y
+            eps_hat = mu + sigma * xi  # rollout endpoint
+            # decoder input y = V_theta + x (training.typ, the rollout loss expanded); option (d): the encoder's gradient
+            # through y is scaled by w = (1 - r)^2, the value of y is unchanged
+            y = a + x + Bv * xi  # [B, C, H, W]
+            w = (1 - r).square().view(-1, 1, 1, 1)
+            y = w * y + (1 - w) * y.detach()
+            r_d, t_d, _ = sample_rt(B, device=dev, **self.rt)  # fresh decoder times per step
+            t_d = t_d.clamp_min(self.min_gap)  # r_d <= t_d still holds; as pMF's 0.05 clip on t
+            d, x_phi, v_err = dec_distortion(self.dec, x, y, r_d, t_d, lam, mode, alpha=self.alpha)  # [B], x_phi, [B]
+            dec_dist = dec_dist + t_d.square() * d  # [B]
+            kl_eps_sum, kl_v_sum = kl_eps_sum + kl_eps.detach(), kl_v_sum + kl_v.detach()  # [B] bits
+            x_mse = x_mse + (x_phi.detach() - x).pow(2).flatten(1).mean(1)  # [B] per-element MSE of the decoder mean
+            v_mse = v_mse + v_err.detach() / x[0].numel()  # [B] per-element ||V - v||^2
+            tangent = (eps_hat - state) / (1 - r).view(-1, 1, 1, 1)  # rollout direction, constant along this jump
+            state = state + ((t - r) / (1 - r)).view(-1, 1, 1, 1) * (eps_hat - state)  # re-noise r -> t toward eps_hat
+        codelength, dec_dist = codelength * (n / len(chosen)), dec_dist * (n / len(chosen))  # [B] each
+        k, hw = len(chosen), x.shape[-2] * x.shape[-1]
+        terms = {  # [B] each, logging only: KLs in bpp (scaled to all n steps), distortions as PSNR averaged over steps
+            "kl_target_bpp": kl_eps_sum * (n / k) / hw,
+            "kl_velocity_bpp": kl_v_sum * (n / k) / hw,
+            "x_psnr": 10 * torch.log10(k / x_mse),  # decoder mean vs x at the sampled (r, t), not a one-step recon
+            "v_psnr": 10 * torch.log10(k / v_mse),  # velocity space, unbounded values: for trends only
+        }
+        enc_dist = torch.zeros(B, device=dev)  # dropped: the velocity KL replaces the straight-path JVP loss
+        return {
+            "codelength": codelength,
+            "dec_dist": dec_dist,
+            "enc_dist": enc_dist,
+            "lam": lam,
+            "beta": torch.full((B,), self.beta, device=dev),
+            **terms,
+        }
+
+    @torch.no_grad()
+    def one_step(self, x: Tensor, lam: float | None = None) -> dict[str, Tensor]:
+        """One-step code of x [B, 3, H, W] in [0, 1] at lam (default self.lam): per-image PSNR (dB), KL bpp, x_phi."""
+        B, _, H, W = x.shape
+        zero, one = torch.zeros(B, device=x.device), torch.ones(B, device=x.device)
+        lam = torch.full((B,), self.lam if lam is None else lam, device=x.device)
+        mode = torch.zeros(B, dtype=torch.long, device=x.device)
+        mu, sigma = self.enc.pred(x, zero, one, lam, mode)  # zeta_0 = x, jump r = 0 -> t = 1 lands on the endpoint
+        x_phi, _ = self.dec.pred(mu, zero, one, lam, mode)  # z_1 = eps_hat = mu, jump t = 1 -> r = 0
+        mse = (x_phi.clamp(0, 1) - x).pow(2).flatten(1).mean(1)  # [B, 3, H, W] -> [B]
+        bpp = kl_codelength(mu, sigma, self.mu_p, self.sigma_p) / (H * W)  # bits per pixel
+        return {"psnr": 10 * torch.log10(1 / mse), "bpp": bpp, "x_phi": x_phi}
+
+
+if __name__ == "__main__":
+    net_dict = {
+        "in_chans": 3,
+        "out_chans": 6,
+        "patch_size": 8,
+        "embed_dim": 32,
+        "head_dim": 16,
+        "layer_types": ["attn", "attn", "conv"],
+        "dw_kernel": 3,
+        "ffn_ratio": 2.0,
+        "ffn_layer": "mlp",
+        "n_registers": 2,
+        "cond_inputs": ("lam", "mode"),
+    }
+    mymodel = TuneableCodec(net_dict, 1000.0, 1e-4, lam_range=(0.001, 1048.0))
+    myimgs = torch.randn(2, 3, 256, 256)
+    losses = mymodel(myimgs)

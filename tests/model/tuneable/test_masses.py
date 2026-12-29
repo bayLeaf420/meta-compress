@@ -3,6 +3,8 @@ from torch.nn import functional as F
 
 import math
 
+import pytest
+
 from model.tuneable.masses import codelength_bits
 
 
@@ -71,3 +73,15 @@ def test_gradient_reaches_soft_rounded_z():
     codelength_bits(softround(y, 0.3), logits, mean, scale, 4).sum().backward()
 
     assert y.grad is not None and torch.isfinite(y.grad).all() and (y.grad != 0).any()
+
+
+@pytest.mark.parametrize("zval", [-10.0, -1.0, 0.0, 1.0, 254.0, 255.0, 256.0, 300.0])
+def test_codelength_uses_bin_mass_at_every_z(zval):
+    z = torch.full((2, 1, 2, 2), zval)
+    mean = torch.full((1, 1), zval)
+    logits = torch.zeros(1, 1)
+    scale = torch.zeros(1, 1)  # softplus(0) = ln 2
+    s = F.softplus(scale)
+    mass = torch.sigmoid((zval + 0.5 - mean) / s) - torch.sigmoid((zval - 0.5 - mean) / s)
+    expected = torch.full((2,), (-torch.log2(mass).item()) * z[0].numel())
+    torch.testing.assert_close(codelength_bits(z, logits, mean, scale, patch_size=1), expected)
