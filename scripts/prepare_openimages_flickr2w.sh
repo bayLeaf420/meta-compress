@@ -17,6 +17,7 @@ TMP_MANIFEST="inputs/manifest_openimages_v7_all_sources.tmp.jsonl"
 
 count_images() { find "$1" -type f 2>/dev/null | wc -l; }
 
+# 41,620 is the full OpenImages V7 validation image count; a smaller count means an interrupted extraction.
 # dataset/download.sh extracts to openimages-val; accept either that or the older open_images_val name.
 OI_DIR=""
 OI_COUNT=0
@@ -30,7 +31,7 @@ for d in "$ROOT/open_images_val" "$ROOT/openimages-val"; do
     fi
 done
 
-if [ "$OI_COUNT" -lt 40000 ]; then
+if [ "$OI_COUNT" -lt 41620 ]; then
     echo "Downloading and extracting OpenImages V7 validation..."
     ROOT="$ROOT" bash dataset/download.sh openimages
     OI_DIR=""
@@ -46,7 +47,7 @@ if [ "$OI_COUNT" -lt 40000 ]; then
     done
 fi
 
-if [ "$OI_COUNT" -lt 40000 ]; then
+if [ "$OI_COUNT" -lt 41620 ]; then
     echo "OpenImages extraction incomplete: found $OI_COUNT images" >&2
     exit 1
 fi
