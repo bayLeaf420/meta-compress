@@ -53,11 +53,11 @@ class PatchDataset(Dataset):
 
     def __init__(
         self, manifest: str | Path, root: str | Path, key: int,
-        split: str | None = None, test_fraction: float = 0.1, split_seed: int = 0,
+        split: str | None = None, test_fraction: float = 0.1, split_seed: int = 0, pre_split: bool = False,
     ) -> None:
         self.root = Path(root)
         rows = load_rows(manifest)
-        if split is not None:
+        if split is not None and not pre_split:
             # Split images, not patches, so no image has crops on both sides.
             train, test = train_test_split(rows, test_size=test_fraction, random_state=split_seed)
             rows = {"train": train, "test": test}[split]

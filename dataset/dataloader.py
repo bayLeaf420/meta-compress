@@ -72,15 +72,19 @@ class Dataset_(Dataset):
             split = "test"
         else:
             raise ValueError(f"invalid dataloader mode {mode}")
+        val_manifest = self.cfg.data.get("val_manifest")
+        pre_split = val_manifest is not None
+        manifest = val_manifest if pre_split and mode is DataloaderMode.test else self.cfg.data.manifest
         # Model-agnostic RGB patches in [0, 1]; any model-specific input
         # preparation (colour space, rate sampling) belongs in Net_arch.
         self.dataset = PatchDataset(
-            manifest=hydra.utils.to_absolute_path(self.cfg.data.manifest),
+            manifest=hydra.utils.to_absolute_path(manifest),
             root=hydra.utils.to_absolute_path(self.cfg.data.root),
             key=self.cfg.random_seed,
             split=split,
             test_fraction=self.cfg.data.test_fraction,
             split_seed=self.cfg.data.split_seed,
+            pre_split=pre_split,
         )
         # self.dataset_files = sorted(
         #     map(

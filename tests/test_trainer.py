@@ -37,8 +37,12 @@ def test_no_model_section_keeps_dmci(monkeypatch):
 
 def test_gpu_small_enables_mass_and_prior_schedule():
     cfg = OmegaConf.load("config/job/gpu_small.yaml")
+    assert cfg.data.manifest == "inputs/manifest_openimages_flickr2w_train.jsonl"
+    assert cfg.data.val_manifest == "inputs/manifest_flickr2w_val800.jsonl"
     assert cfg.model.tuneable.mass is True
     assert cfg.model.tuneable.prior_K == 8
     assert cfg.model.tuneable.checkpoint is True
     assert cfg.model.tuneable.jvp_mode == "stop_gradient"
+    assert cfg.model.tuneable.dec_net.embed_dim == 256
+    assert len(cfg.model.tuneable.dec_net.layer_types) == 10
     assert len(cfg.train.prior_schedule) == len(cfg.train.schedule)
