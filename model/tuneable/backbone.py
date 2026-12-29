@@ -38,7 +38,8 @@ class Backbone(nn.Module):
         num_heads, ffn = embed_dim // head_dim, ffn_layer_dict[ffn_layer]
         self.patch_size = patch_size
         self.patchify = Patchify(patch_size, in_chans, embed_dim)
-        self.conditioner = Conditioner(embed_dim, cond_inputs, freq_dim)  # freq_dim: sinusoid width per scalar
+        use_cond_tokens = bool(layer_types) and layer_types[0] == "attn"
+        self.conditioner = Conditioner(embed_dim, cond_inputs, freq_dim, tokens=use_cond_tokens)
         self.shared_modulation = SharedModulation(embed_dim)
         # Tables cover images up to rope_max_period_px on a side.
         self.rope = SpiralRopeTables(
@@ -67,11 +68,15 @@ class Backbone(nn.Module):
         B, _, H, W = x.shape
         assert H % self.patch_size == 0 and W % self.patch_size == 0
         h, w = H // self.patch_size, W // self.patch_size
-        shared = self.shared_modulation(self.conditioner(r, t, lam, mode))  # [B] inputs -> c [B, D] -> S(c) [B, 6D]
+        c, cond_tokens = self.conditioner.forward_with_tokens(r, t, lam, mode)
+        shared = self.shared_modulation(c)  # [B] inputs -> c [B, D] -> S(c) [B, 6D]
         rope = self.rope(H=h, W=w)  # (cos_y, sin_y) [h, K, M], (cos_x, sin_x) [w, K, M]
 
         x = self.patchify(x).flatten(1, 2)  # [B, in_chans, H, W] -> [B, h, w, D] -> [B, hw, D]
-        x = torch.cat([self.registers.expand(B, -1, -1), x], dim=1)  # [B, hw, D] -> [B, R + hw, D]
+        prefix = [self.registers.expand(B, -1, -1)]
+        if cond_tokens is not None:
+            prefix.append(cond_tokens)
+        x = torch.cat([*prefix, x], dim=1)  # [B, hw, D] -> [B, R + 12 + hw, D] for attn-first models
         for block in self.blocks:
             if isinstance(block, AttnBlock):
                 if x.dim() == 4:

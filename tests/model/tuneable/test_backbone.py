@@ -46,6 +46,7 @@ def test_count_params_by_hand():
     conv = (64 * 3 * 3 + 64) + mlp + 2 * 192  # depthwise 3x3 + FFN + s_i, E_i in R^{3D}
     final = 2 * 128  # s_f, E_f in R^{2D}
     unpatchify = (64 * 96 + 96) + (96 * 6 * 4 * 4 + 6)  # 1x1 proj + IDCT transposed conv
-    expected = patchify + conditioner + shared + registers + attn + conv + final + unpatchify
-    assert expected == 139078
+    cond_tokens = 2 * (64 * 256 + 256)  # r and t token projections, 4 tokens each
+    expected = patchify + conditioner + cond_tokens + shared + registers + attn + conv + final + unpatchify
+    assert expected == 172358
     assert count_params(net) == expected  # DCT and IDCT bases are trained (initialised as the transforms)

@@ -46,3 +46,14 @@ def test_modulate():
     zero, one = torch.zeros(2, D), torch.ones(2, D)
     torch.testing.assert_close(modulate(x, zero, zero), x)
     torch.testing.assert_close(modulate(x, one, one), 2 * x + 1)
+
+
+def test_conditioning_tokens_shape_and_lossless_mask():
+    cond = Conditioner(D, FULL, tokens=True)
+    r, t = torch.tensor([0.0, 0.3]), torch.tensor([1.0, 0.5])
+    lam, mode = torch.tensor([1.0, 1.0]), torch.tensor([0, 1])  # sample 1 lossless
+    c, tokens = cond.forward_with_tokens(r, t, lam, mode)
+    assert c.shape == (2, D)
+    assert tokens.shape == (2, 12, D)  # 4 each for r, t, lam
+    assert torch.equal(tokens[1, 8:], torch.zeros_like(tokens[1, 8:]))  # lambda tokens masked for lossless
+    assert not torch.allclose(tokens[0, 8:], torch.zeros_like(tokens[0, 8:]))

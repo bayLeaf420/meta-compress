@@ -6,6 +6,7 @@ from torch import Tensor, nn
 from model.tuneable.embed import ClassEmbedding, ScalarEmbedding
 
 LAM_MIN, LAM_MAX = 0.1, 1000.0  # log lam on [LAM_MIN, LAM_MAX] maps to [0, 1000], the times' input range
+TOKENS_PER_CONDITION = 4
 
 
 # adapted from previous-code/prev-code-1/model/model.py:248-255 (embedders), 320-334 (std 0.02 init), 385-389 (sum).
@@ -15,13 +16,17 @@ LAM_MIN, LAM_MAX = 0.1, 1000.0  # log lam on [LAM_MIN, LAM_MAX] maps to [0, 1000
 class Conditioner(nn.Module):
     """Sum of per-input embeddings of the times r, t and, if enabled, lam and mode into one conditioning vector c."""
 
-    def __init__(self, embed_dim: int, cond_inputs: tuple[str, ...], freq_dim: int = 256):
+    def __init__(self, embed_dim: int, cond_inputs: tuple[str, ...], freq_dim: int = 256, tokens: bool = False):
         super().__init__()
         assert "lam" not in cond_inputs or "mode" in cond_inputs  # the lossless mask needs mode
         self.r_embedder = ScalarEmbedding(embed_dim, freq_dim)
         self.t_embedder = ScalarEmbedding(embed_dim, freq_dim)
         self.lam_embedder = ScalarEmbedding(embed_dim, freq_dim) if "lam" in cond_inputs else None
         self.mode_embedder = ClassEmbedding(2, embed_dim) if "mode" in cond_inputs else None  # row 2 spare
+        self.tokens = tokens
+        self.r_token_proj = nn.Linear(embed_dim, TOKENS_PER_CONDITION * embed_dim) if tokens else None
+        self.t_token_proj = nn.Linear(embed_dim, TOKENS_PER_CONDITION * embed_dim) if tokens else None
+        self.lam_token_proj = nn.Linear(embed_dim, TOKENS_PER_CONDITION * embed_dim) if tokens and "lam" in cond_inputs else None
         self.initialize_weights()
 
     def initialize_weights(self) -> None:
@@ -32,18 +37,44 @@ class Conditioner(nn.Module):
                 nn.init.normal_(emb.mlp[2].weight, std=0.02)
         if self.mode_embedder is not None:
             nn.init.normal_(self.mode_embedder.embedding_table.weight, std=0.02)
+        for proj in (self.r_token_proj, self.t_token_proj, self.lam_token_proj):
+            if proj is not None:
+                nn.init.normal_(proj.weight, std=0.02)
+                nn.init.zeros_(proj.bias)
 
     def forward(self, r: Tensor, t: Tensor, lam: Tensor | None = None, mode: Tensor | None = None) -> Tensor:
         """Return c [B, D] from times r <= t [B] in [0, 1], lam [B] > 0 and mode [B] long (0 lossy, 1 lossless)."""
-        c = self.r_embedder(r * 1000) + self.t_embedder(t * 1000)  # 2 x [B] -> [B, D]
+        c, _ = self.forward_with_tokens(r, t, lam, mode)
+        return c
+
+    def forward_with_tokens(
+        self, r: Tensor, t: Tensor, lam: Tensor | None = None, mode: Tensor | None = None
+    ) -> tuple[Tensor, Tensor | None]:
+        """Return (c [B, D], conditioning tokens [B, 12, D]) when token conditioning is enabled."""
+        B = r.shape[0]
+        r_emb = self.r_embedder(r * 1000)  # [B] -> [B, D]
+        t_emb = self.t_embedder(t * 1000)  # [B] -> [B, D]
+        c = r_emb + t_emb  # 2 x [B, D] -> [B, D]
+        token_parts = []
+        if self.tokens:
+            token_parts += [
+                self.r_token_proj(r_emb).view(B, TOKENS_PER_CONDITION, -1),
+                self.t_token_proj(t_emb).view(B, TOKENS_PER_CONDITION, -1),
+            ]
         if self.lam_embedder is not None:
             lossy = mode == 0  # [B] bool
             lam = torch.where(lossy, lam, torch.ones_like(lam))  # placeholder 1.0 for lossless samples
             lam_in = 1000 * (lam.log() - math.log(LAM_MIN)) / (math.log(LAM_MAX) - math.log(LAM_MIN))  # [B] in [0, 1000]
-            c = c + self.lam_embedder(lam_in) * lossy[:, None]  # [B] -> [B, D], zero rows where lossless
+            lam_emb = self.lam_embedder(lam_in)  # [B, D]
+            c = c + lam_emb * lossy[:, None]  # zero rows where lossless
+            if self.tokens:
+                token_parts.append(
+                    self.lam_token_proj(lam_emb).view(B, TOKENS_PER_CONDITION, -1) * lossy[:, None, None]
+                )
         if self.mode_embedder is not None:
             c = c + self.mode_embedder(mode)  # [B] -> [B, D]
-        return c
+        tokens = torch.cat(token_parts, dim=1) if token_parts else None
+        return c, tokens
 
 
 # adapted from previous-code/prev-code-1/model/model.py:212-214 (adaLN_modulation) and 336-339 (zero init).
