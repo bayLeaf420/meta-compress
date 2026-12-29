@@ -1,6 +1,6 @@
 # @package _global_
-# GPU run: ~21 M-parameter tuneable codec on Flickr2W, 8 GPUs, λ ~ log-U(1, 100) throughout.
-# Tests whether λ changes the operating point once the codec cannot memorise one image (the Stage A runs could).
+# GPU run: 39.40 M-parameter tuneable codec on Flickr2W, 8 GPUs; 12 attention layers per network at width 320.
+# λ ramps from log-U(0.1, 1) to log-U(0.1, 10000) over 60 epochs, then holds.
 # Inherits config/job/gpu_sanity.yaml (data, test split, bf16, clip) and overrides only what differs.
 # Run: python trainer.py job=gpu_small working_dir=<repo>
 defaults:
@@ -12,13 +12,13 @@ name: 'tuneable_gpu_small'
 # (8 x 96 = 768 global) is ~58 steps per epoch.
 num_epoch: 500  # epoch 500 runs at the last row's lr (lr_for_epoch holds it); the last epoch lands on chkpt_interval and test.interval, so the final weights are saved and tested
 train:
-  # per GPU. Measured (claude_temp/probe_gpu_small.py, 1 H100, eager, bf16, n = 100, grad_steps 2): 64 / 96 / 128 peaked
-  # 31.1 / 46.6 / 61.8 GiB at 38.1 / 41.4 / 43.0 img/s; 192 OOM. 96 leaves ~33 GiB for DDP and compile for 4 % less speed
+  # per GPU. The 2026-12-30 checkpoint+compile probe on the 8-layer, width-256 model measured 12.7 GiB at batch 96;
+  # the 12-layer, width-320 model is larger, so remeasure peak memory and step time before the full run.
   batch_size: 96
   compile: true  # TuneableCodec.compile: compiles encoder_velocity and decoder_distortion, the modules stay eager
   bf16: true  # autocast; attention runs in fp32 (compute_attention), which fixed the softmax-backward dtype mismatch under the JVP
-  # [n_epochs, lr, patch]: sigmoid warmup 1e-6 -> 9e-5 over 50 epochs, 250 epochs at 9e-5, cosine 9e-5 -> 5e-6 over
-  # 200 epochs; each block's lr is the curve at the block's middle epoch (claude_temp/gpu_small_schedule_500.py); rows cover 0..499
+  # [n_epochs, lr, patch]: sigmoid warmup 1e-6 -> 9e-5 over 50 epochs, 50 epochs at 9e-5, cosine 9e-5 -> 5e-6 over
+  # 400 epochs; each block's lr is the curve at the block's middle epoch (claude_temp/gpu_small_schedule_500.py); rows cover 0..499
   schedule:
     # sigmoid warmup, 5-epoch blocks
     - [5, 1.181000e-06, 256]
@@ -32,28 +32,28 @@ train:
     - [5, 8.889973e-05, 256]
     - [5, 8.981900e-05, 256]
     # hold
-    - [250, 9.000000e-05, 256]
-    # cosine cooldown, 10-epoch blocks
-    - [10, 8.986899e-05, 256]
-    - [10, 8.882572e-05, 256]
-    - [10, 8.676488e-05, 256]
-    - [10, 8.373721e-05, 256]
-    - [10, 7.981725e-05, 256]
-    - [10, 7.510154e-05, 256]
-    - [10, 6.970619e-05, 256]
-    - [10, 6.376405e-05, 256]
-    - [10, 5.742143e-05, 256]
-    - [10, 5.083451e-05, 256]
-    - [10, 4.416549e-05, 256]
-    - [10, 3.757857e-05, 256]
-    - [10, 3.123595e-05, 256]
-    - [10, 2.529381e-05, 256]
-    - [10, 1.989846e-05, 256]
-    - [10, 1.518275e-05, 256]
-    - [10, 1.126279e-05, 256]
-    - [10, 8.235120e-06, 256]
-    - [10, 6.174278e-06, 256]
-    - [10, 5.131013e-06, 256]
+    - [50, 9.000000e-05, 256]
+    # cosine cooldown, 20-epoch blocks
+    - [20, 8.986899e-05, 256]
+    - [20, 8.882572e-05, 256]
+    - [20, 8.676488e-05, 256]
+    - [20, 8.373721e-05, 256]
+    - [20, 7.981725e-05, 256]
+    - [20, 7.510154e-05, 256]
+    - [20, 6.970619e-05, 256]
+    - [20, 6.376405e-05, 256]
+    - [20, 5.742143e-05, 256]
+    - [20, 5.083451e-05, 256]
+    - [20, 4.416549e-05, 256]
+    - [20, 3.757857e-05, 256]
+    - [20, 3.123595e-05, 256]
+    - [20, 2.529381e-05, 256]
+    - [20, 1.989846e-05, 256]
+    - [20, 1.518275e-05, 256]
+    - [20, 1.126279e-05, 256]
+    - [20, 8.235120e-06, 256]
+    - [20, 6.174278e-06, 256]
+    - [20, 5.131013e-06, 256]
   prior_schedule:  # prior LR at 0.1x train.schedule (same shape as train.schedule)
     - [5, 1.181000e-07, 256]
     - [5, 2.100266e-07, 256]
@@ -65,36 +65,36 @@ train:
     - [5, 8.597928e-06, 256]
     - [5, 8.889973e-06, 256]
     - [5, 8.981900e-06, 256]
-    - [250, 9.000000e-06, 256]
-    - [10, 8.986899e-06, 256]
-    - [10, 8.882572e-06, 256]
-    - [10, 8.676488e-06, 256]
-    - [10, 8.373721e-06, 256]
-    - [10, 7.981725e-06, 256]
-    - [10, 7.510154e-06, 256]
-    - [10, 6.970619e-06, 256]
-    - [10, 6.376405e-06, 256]
-    - [10, 5.742143e-06, 256]
-    - [10, 5.083451e-06, 256]
-    - [10, 4.416549e-06, 256]
-    - [10, 3.757857e-06, 256]
-    - [10, 3.123595e-06, 256]
-    - [10, 2.529381e-06, 256]
-    - [10, 1.989846e-06, 256]
-    - [10, 1.518275e-06, 256]
-    - [10, 1.126279e-06, 256]
-    - [10, 8.235120e-07, 256]
-    - [10, 6.174278e-07, 256]
-    - [10, 5.131013e-07, 256]
+    - [50, 9.000000e-06, 256]
+    - [20, 8.986899e-06, 256]
+    - [20, 8.882572e-06, 256]
+    - [20, 8.676488e-06, 256]
+    - [20, 8.373721e-06, 256]
+    - [20, 7.981725e-06, 256]
+    - [20, 7.510154e-06, 256]
+    - [20, 6.970619e-06, 256]
+    - [20, 6.376405e-06, 256]
+    - [20, 5.742143e-06, 256]
+    - [20, 5.083451e-06, 256]
+    - [20, 4.416549e-06, 256]
+    - [20, 3.757857e-06, 256]
+    - [20, 3.123595e-06, 256]
+    - [20, 2.529381e-06, 256]
+    - [20, 1.989846e-06, 256]
+    - [20, 1.518275e-06, 256]
+    - [20, 1.126279e-06, 256]
+    - [20, 8.235120e-07, 256]
+    - [20, 6.174278e-07, 256]
+    - [20, 5.131013e-07, 256]
 test:
   interval: 10
   batch_size: 8  # per GPU
 model:
-  lam_curriculum:  # fixed range: lo, hi_start and hi_end give λ ~ log-U(1, 100) from epoch 0
-    lo: 1.0
-    hi_start: 100.0
-    hi_end: 100.0
-    ramp_epochs: 1
+  lam_curriculum:  # per-image λ ~ log-U(lo, hi); hi rises log-linearly from hi_start to hi_end over ramp_epochs
+    lo: 0.1
+    hi_start: 1.0
+    hi_end: 10000.0
+    ramp_epochs: 60
   rounding_schedule:  # [n_epochs, T] rows; the last row's T holds after its epochs
     - [250, 1.0]
     - [150, 0.5]
@@ -102,15 +102,15 @@ model:
   rounding_hard_epochs: 10  # final epochs use straight-through hard rounding
   tuneable:
     mass: true  # mass codelength path: learned LatentPrior and MassEncoder
-    prior_K: 1  # Logistic components per patch dimension
+    prior_K: 8  # Logistic components per patch dimension
     checkpoint: true  # checkpoint the encoder_velocity/decoder_distortion JVP calls
     dec_net:
       patch_size: 16  # 256 px crops -> 16 x 16 = 256 tokens (patch 8: 1,024), so ~16x less attention memory and work
-      embed_dim: 256
-      head_dim: 64  # 4 heads; spiral RoPE needs a multiple of 8
-      layer_types: ['attn', 'attn', 'attn', 'attn', 'attn', 'attn', 'attn', 'attn']  # pure attention, 8 per network
+      embed_dim: 320
+      head_dim: 64  # 5 heads; spiral RoPE needs a multiple of 8
+      layer_types: ['attn', 'attn', 'attn', 'attn', 'attn', 'attn', 'attn', 'attn', 'attn', 'attn', 'attn', 'attn']  # pure attention, 12 per network
       ffn_ratio: 4.0
-      freq_dim: 32  # 20.98 M trainable, of which 5.90 M the (trained) DCT/IDCT at patch 16
+      freq_dim: 32  # 39.40 M trainable with 12 layers at width 320
     alpha: 0.1  # decoder: plain flow-matching error + 0.1 x the (t - r) du/dt correction
     gamma: 0.1  # Gaussian path only: rate = (1 - gamma) KL_eps + gamma KL_velocity
     uniform_rt: false  # decoder (r_d, t_d) logit-normal (TuneableCodec P_mean / P_std defaults), as pMF

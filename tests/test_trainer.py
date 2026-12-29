@@ -38,6 +38,6 @@ def test_no_model_section_keeps_dmci(monkeypatch):
 def test_gpu_small_enables_mass_and_prior_schedule():
     cfg = OmegaConf.load("config/job/gpu_small.yaml")
     assert cfg.model.tuneable.mass is True
-    assert cfg.model.tuneable.prior_K == 1
+    assert cfg.model.tuneable.prior_K == 8
     assert cfg.model.tuneable.checkpoint is True
     assert len(cfg.train.prior_schedule) == len(cfg.train.schedule)

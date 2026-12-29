@@ -1,4 +1,4 @@
-"""Rows for gpu_small: sigmoid warmup 1e-6 -> 9e-5 over 50 epochs, hold 9e-5 for 250, cosine 9e-5 -> 5e-6 over 200."""
+"""Rows for gpu_small: sigmoid warmup 1e-6 -> 9e-5 over 50 epochs, hold 9e-5 for 50, cosine 9e-5 -> 5e-6 over 400."""
 import math
 
 lo, peak, end = 1e-6, 9e-5, 5e-6
@@ -8,7 +8,7 @@ for i in range(10):  # z in [-6, 6], normalised so the curve runs exactly lo -> 
     z = -6 + 12 * (i * 5 + 2.5) / 50
     f = (sig(z) - sig(-6)) / (sig(6) - sig(-6))
     rows.append(f"    - [5, {lo + (peak - lo) * f:.6e}, 256]")
-rows += ["    # hold", f"    - [250, {peak:.6e}, 256]", "    # cosine cooldown, 10-epoch blocks"]
+rows += ["    # hold", f"    - [50, {peak:.6e}, 256]", "    # cosine cooldown, 20-epoch blocks"]
 for i in range(20):
-    rows.append(f"    - [10, {end + (peak - end) * 0.5 * (1 + math.cos(math.pi * (i * 10 + 5) / 200)):.6e}, 256]")
+    rows.append(f"    - [20, {end + (peak - end) * 0.5 * (1 + math.cos(math.pi * (i * 20 + 10) / 400)):.6e}, 256]")
 print("\n".join(rows))
