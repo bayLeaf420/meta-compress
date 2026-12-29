@@ -22,7 +22,7 @@ if use_compile:
     net.compile()
 net.n_min = net.n_max = n
 opt = torch.optim.Adam(net.parameters(), lr=1e-6)
-bf16 = bool(c.train.bf16)
+bf16 = bool(int(os.environ["BF16"])) if "BF16" in os.environ else bool(c.train.bf16)
 print(f"bf16 {bf16}, checkpoint {net.checkpoint}, compile {use_compile}, jvp_mode {net.jvp_mode}, "
       f"n {n}, grad_steps {net.grad_steps}, "
       f"trainable {sum(p.numel() for p in net.parameters()):,}", flush=True)
